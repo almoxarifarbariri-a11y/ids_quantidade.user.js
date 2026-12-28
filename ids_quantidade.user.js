@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.9.6
+// @version      1.9.7
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.4 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.5 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1410,6 +1410,19 @@
       // sem isso, recarregar estando na "Manutenção" reabre a saída da 1ª pessoa.
       ctAtivarAbaPesquisa();
 
+      // BLOQUEIA a seleção da 1ª linha durante a pesquisa: é essa seleção que carrega
+      // a ficha da pessoa na Manutenção. Enquanto o veto está ativo, nada é selecionado.
+      let sm = null, veto = null, vetoLiberado = false;
+      try {
+        sm = grid.getSelectionModel ? grid.getSelectionModel() : null;
+        if (sm && sm.on) { veto = function () { return false; }; sm.on("beforeselect", veto); }
+      } catch (e) {}
+      function liberarSelecao() {
+        if (vetoLiberado) return; vetoLiberado = true;
+        try { if (sm && veto && sm.un) sm.un("beforeselect", veto); } catch (e) {}
+      }
+      setTimeout(liberarSelecao, 12000);   // trava de segurança: nunca deixa a seleção bloqueada demais
+
       setTimeout(function () {
         const disparou = ctDispararPesquisaHoje(grid);
         console.log("[IDS-cont] disparo da pesquisa de hoje:", disparou);
@@ -1423,18 +1436,14 @@
           contou = true;
           ctContarTudo(grid, function (err, res) {
             cb(err, res);
-            // o IDS abre a Manutenção da 1ª linha ao selecioná-la: limpa a seleção e volta p/ a Pesquisa
-            function voltarPesquisa() {
-              try {
-                const sm = grid.getSelectionModel && grid.getSelectionModel();
-                if (sm && sm.deselectAll) sm.deselectAll();
-              } catch (e) {}
+            // limpa qualquer seleção e mantém você na aba Pesquisa; depois libera a seleção normal
+            function limpar() {
+              try { if (sm && sm.deselectAll) sm.deselectAll(); } catch (e) {}
               ctAtivarAbaPesquisa();
             }
-            voltarPesquisa();
-            setTimeout(voltarPesquisa, 400);
-            setTimeout(voltarPesquisa, 1000);
-            setTimeout(voltarPesquisa, 1700);
+            limpar();
+            setTimeout(limpar, 500);
+            setTimeout(function () { limpar(); liberarSelecao(); }, 1300);
           });
         }
 
