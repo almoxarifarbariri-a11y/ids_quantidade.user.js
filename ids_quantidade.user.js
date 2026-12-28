@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.9.2
+// @version      1.9.3
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -1253,11 +1253,92 @@
       return false;
     }
 
-    // dispara a pesquisa pela DATA DE HOJE (data atual). Devolve true se conseguiu disparar algo.
+    // ---- ajuste do "Campos" para Data da Saída ----
+    function ctCombosPesquisa() {
+      let combos = [];
+      try { combos = Ext.ComponentQuery.query("combobox"); } catch (e) {}
+      return combos;
+    }
+    // acha, entre os combos, aquele cuja lista de opções contém um texto (ex.: "Data da Saída" = combo Campos)
+    function ctComboComOpcao(combos, regex) {
+      for (const c of combos) {
+        try {
+          const store = c.getStore && c.getStore();
+          const df = c.displayField || "text";
+          let tem = false;
+          if (store && store.each) store.each(function (r) { if (!tem && regex.test(String(r.get(df) == null ? "" : r.get(df)))) tem = true; });
+          if (tem) return c;
+        } catch (e) {}
+      }
+      return null;
+    }
+    // seleciona no combo a opção cujo texto bate com regex; dispara 'select' p/ o IDS reconfigurar o Filtro
+    function ctSetCombo(combo, regex) {
+      try {
+        const store = combo.getStore && combo.getStore();
+        const df = combo.displayField || "text";
+        const vf = combo.valueField || "value";
+        let rec = null;
+        if (store && store.each) store.each(function (r) { if (!rec && regex.test(String(r.get(df) == null ? "" : r.get(df)))) rec = r; });
+        if (!rec) return false;
+        try { if (combo.getValue && combo.getValue() === rec.get(vf)) return true; } catch (e) {}   // já selecionado
+        combo.setValue(rec.get(vf));
+        try { if (combo.fireEvent) combo.fireEvent("select", combo, [rec]); } catch (e) {}
+        try { if (combo.checkChange) combo.checkChange(); } catch (e) {}
+        return true;
+      } catch (e) { return false; }
+    }
+    // garante Campos = "Data da Saída" e operador = "Igual". Devolve true se achou o combo de Campos.
+    function ctPrepararCamposData() {
+      const combos = ctCombosPesquisa();
+      const campos = ctComboComOpcao(combos, /Data da Sa.da/i);
+      const oper   = ctComboComOpcao(combos, /^\s*Igual\s*$/i);
+      if (campos) { ctSetCombo(campos, /^\s*Data da Sa.da\s*$/i); console.log("[IDS-cont] Campos ajustado para Data da Saída"); }
+      if (oper)   { ctSetCombo(oper, /^\s*Igual\s*$/i); }
+      return !!campos;
+    }
+
+    // escreve a data (hoje) no campo "Filtro:"
+    function ctSetValorFiltro(campo, hoje) {
+      const cmp = window.Ext && campo.dataset ? Ext.getCmp(campo.dataset.componentid) : null;
+      if (cmp && cmp.setValue) {
+        const ehData = /date/i.test(cmp.xtype || "") || !!cmp.format;
+        cmp.setValue(ehData ? new Date() : hoje);
+        if (cmp.checkChange) cmp.checkChange();
+      } else {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(campo, hoje);
+        campo.dispatchEvent(new Event("input", { bubbles: true }));
+        campo.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    // preenche o Filtro com hoje e dispara a pesquisa (lupa + Enter)
+    function ctPreencherFiltroEPesquisar(hoje) {
+      const campo = ctCampoFiltro();
+      if (!campo) { console.warn("[IDS-cont] campo Filtro não encontrado"); return false; }
+      ctSetValorFiltro(campo, hoje);
+      ctClicarPesquisar(campo);
+      campo.focus();
+      ["keydown", "keypress", "keyup"].forEach(t =>
+        campo.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })));
+      console.log("[IDS-cont] Filtro preenchido com", hoje, "e pesquisa disparada");
+      return true;
+    }
+
+    // dispara a pesquisa por DATA DA SAÍDA = hoje (ajustando o Campos se preciso). true se disparou algo.
     function ctDispararPesquisaHoje(grid) {
       const hoje = dataHojeBR();   // data atual (reaproveitada do bip)
 
-      // PLANO A: atualiza o filtro de data que já está no store e recarrega (não mexe na tela)
+      // CAMINHO PRINCIPAL: ajusta Campos -> Data da Saída e operador -> Igual, escreve hoje no Filtro e pesquisa.
+      try {
+        if (ctPrepararCamposData()) {
+          // mudar o Campos pode recriar o Filtro como campo de data: espera um tico e então preenche/pesquisa
+          setTimeout(function () { try { ctPreencherFiltroEPesquisar(hoje); } catch (e) { console.warn("[IDS-cont] erro ao pesquisar:", e); } }, 300);
+          return true;
+        }
+      } catch (e) { console.warn("[IDS-cont] caminho principal (ajustar Campos) falhou:", e); }
+
+      // FALLBACK 1: atualizar o filtro de data que já está no store e recarregar.
       try {
         const store = grid.getStore();
         const fs = store && store.getFilters ? store.getFilters() : null;
@@ -1270,39 +1351,15 @@
               const novo = (v instanceof Date) ? new Date() : hoje;
               try { if (f.setValue) f.setValue(novo); else f.value = novo; } catch (e) { try { f.value = novo; } catch (e2) {} }
               achou = true;
-              console.log("[IDS-cont] filtro de data do store atualizado para hoje:", hoje);
+              console.log("[IDS-cont] (fallback) filtro de data do store atualizado para hoje:", hoje);
             }
           });
         }
-        if (achou) {
-          try { store.reload(); } catch (e) { try { store.load(); } catch (e2) {} }
-          return true;
-        }
-      } catch (e) { console.warn("[IDS-cont] plano A (refiltrar store) falhou:", e); }
+        if (achou) { try { store.reload(); } catch (e) { try { store.load(); } catch (e2) {} } return true; }
+      } catch (e) { console.warn("[IDS-cont] fallback 1 (store) falhou:", e); }
 
-      // PLANO B: digita a data no campo "Filtro:" e dispara a pesquisa (lupa + Enter)
-      try {
-        const campo = ctCampoFiltro();
-        if (campo) {
-          const cmp = window.Ext && campo.dataset ? Ext.getCmp(campo.dataset.componentid) : null;
-          if (cmp && cmp.setValue) {
-            const ehData = /date/i.test(cmp.xtype || "") || !!cmp.format;
-            cmp.setValue(ehData ? new Date() : hoje);
-            if (cmp.checkChange) cmp.checkChange();
-          } else {
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-            setter.call(campo, hoje);
-            campo.dispatchEvent(new Event("input", { bubbles: true }));
-            campo.dispatchEvent(new Event("change", { bubbles: true }));
-          }
-          ctClicarPesquisar(campo);
-          campo.focus();
-          ["keydown", "keypress", "keyup"].forEach(t =>
-            campo.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })));
-          console.log("[IDS-cont] plano B (campo Filtro) disparado com a data de hoje:", hoje);
-          return true;
-        }
-      } catch (e) { console.warn("[IDS-cont] plano B (campo Filtro) falhou:", e); }
+      // FALLBACK 2: só escreve no Filtro e pesquisa (sem mexer no Campos).
+      try { if (ctPreencherFiltroEPesquisar(hoje)) return true; } catch (e) { console.warn("[IDS-cont] fallback 2 falhou:", e); }
 
       return false;
     }
