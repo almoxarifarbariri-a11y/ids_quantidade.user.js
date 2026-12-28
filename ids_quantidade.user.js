@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.2
+// @version      2.3
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.7 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.9 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1520,14 +1520,40 @@
           contou = true;
           ctContarTudo(grid, function (err, res) {
             cb(err, res);
+            // DIAGNÓSTICO (uma vez): mostra como a seleção/lista estão, p/ entender o que carrega a Manutenção
+            try {
+              const smD = grid.getSelectionModel ? grid.getSelectionModel() : null;
+              const selAntes = smD && smD.getSelection ? smD.getSelection().length : "?";
+              const st = grid.getStore ? grid.getStore() : null;
+              const diU = ctDataIndex(grid, CT_RE_USUARIO);
+              const r0 = st && st.getAt ? st.getAt(0) : null;
+              console.log("[IDS-cont] DIAG selModel:", smD && smD.$className, "| deselectAll?", !!(smD && smD.deselectAll),
+                          "| selecionados:", selAntes, "| store getAt(0):", (r0 && diU ? r0.get(diU) : "(vazio)"));
+            } catch (e) { console.warn("[IDS-cont] DIAG falhou:", e); }
+
             // limpa qualquer seleção e mantém você na aba Pesquisa; depois libera a seleção normal
             function limpar() {
-              try { if (sm && sm.deselectAll) sm.deselectAll(); } catch (e) {}
+              try {
+                if (sm) {
+                  if (sm.deselectAll) sm.deselectAll();
+                  if (sm.clearSelections) sm.clearSelections();
+                  if (sm.setSelection) sm.setSelection([]);
+                }
+                const v = grid.getView ? grid.getView() : null;
+                if (v && v.getSelectionModel && v.getSelectionModel().deselectAll) v.getSelectionModel().deselectAll();
+              } catch (e) {}
               ctAtivarAbaPesquisa();
             }
             limpar();
             setTimeout(limpar, 500);
-            setTimeout(function () { limpar(); liberarSelecao(); }, 1300);
+            setTimeout(function () {
+              limpar();
+              try {
+                const smD = grid.getSelectionModel ? grid.getSelectionModel() : null;
+                console.log("[IDS-cont] DIAG após limpar, selecionados:", smD && smD.getSelection ? smD.getSelection().length : "?");
+              } catch (e) {}
+              liberarSelecao();
+            }, 1300);
           });
         }
 
@@ -1600,15 +1626,8 @@
         );
       }
 
-      // 1º: conta em segundo plano (NÃO mexe na tela). Se falhar, cai na busca visível.
-      ctContarHojeBackground(grid, function (err, res) {
-        if (err) {
-          console.warn("[IDS-cont] segundo plano falhou, tentando pela tela:", err && err.message ? err.message : err);
-          ctPesquisarHojeEContar(grid, mostrar);
-          return;
-        }
-        mostrar(null, res);
-      });
+      // pesquisa na tela (enche a data, mostra a lista) e conta
+      ctPesquisarHojeEContar(grid, mostrar);
     });
 
     // mostra o botão só quando a grade de Saídas está na tela; esconde no resto (ex.: tela de bip)
