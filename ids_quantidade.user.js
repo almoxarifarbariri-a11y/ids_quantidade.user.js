@@ -1239,21 +1239,14 @@
           return;
         }
         console.log("[IDS-cont] resultado:", res);
-        const faltaColuna = !res.di;
-        const linhasInfo = (res.total && res.total !== res.linhas)
-          ? (res.linhas + " de " + res.total)
-          : res.linhas;
-        if (faltaColuna) {
-          ctMostrarCaixa('<div style="font-size:26px;font-weight:bold;margin:2px 0">' + res.linhas + '</div>' +
-            '<span style="font-size:12px;opacity:.85">linhas no total — não achei a coluna "Nome do Usuário" para separar os sem paciente.</span>');
+        if (!res.di) {
+          ctMostrarCaixa('<div style="font-size:30px;font-weight:bold;margin:2px 0">' + res.linhas + '</div>' +
+            '<span style="font-size:12px;opacity:.85">linhas (não achei a coluna "Nome do Usuário")</span>');
           return;
         }
         ctMostrarCaixa(
-          '<div style="font-size:30px;font-weight:bold;margin:2px 0;color:#7ee787">' + res.comPaciente + '</div>' +
-          '<div style="font-size:12px;opacity:.9">atendimentos (linhas com paciente)</div>' +
-          '<div style="font-size:12px;opacity:.75;margin-top:6px">Total de linhas: ' + linhasInfo + '<br>' +
-          'Sem paciente (almoxarifado etc.): ' + (res.linhas - res.comPaciente) + '<br>' +
-          'Pacientes distintos: ' + res.distintos + '</div>'
+          '<div style="font-size:34px;font-weight:bold;margin:2px 0;color:#7ee787">' + res.comPaciente + '</div>' +
+          '<div style="font-size:12px;opacity:.9">atendimentos</div>'
         );
       });
     });
