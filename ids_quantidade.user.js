@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.6
+// @version      2.7
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.12 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.13 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1169,7 +1169,6 @@
       try { total = store.getTotalCount ? store.getTotalCount() : store.getCount(); } catch (e) {}
       let carregados = 0;
       try { carregados = store.getCount(); } catch (e) {}
-      console.log("[IDS-cont] grade achada | total informado:", total, "| carregados no store:", carregados, "| coluna paciente:", di);
 
       // CASO 1: o store já tem tudo (paginação em memória) -> conta direto
       if (total > 0 && carregados >= total) {
@@ -1191,7 +1190,6 @@
         try { clone.getSorters().add(store.getSorters().getRange()); } catch (e) {}
         try { clone.getFilters().add(store.getFilters().getRange()); } catch (e) {}
         const limite = total > 0 ? total : 100000;
-        console.log("[IDS-cont] store paginado no servidor: carregando todas as páginas num clone (limite", limite + ")");
         clone.load({
           start: 0,
           limit: limite,
@@ -1210,90 +1208,6 @@
         });
       } catch (e) {
         cb(e);
-      }
-    }
-
-    // CONTA EM SEGUNDO PLANO: carrega os dados de hoje numa cópia (clone) e conta,
-    // SEM rodar a pesquisa na tela, SEM mexer na grade/seleção/Manutenção. cb(err, res).
-    // Tenta vários formatos de data até um retornar registros (o servidor pode esperar
-    // dd/mm/aaaa, aaaa-mm-dd, objeto Data, com ou sem operador).
-    function ctContarHojeBackground(grid, cb) {
-      let store;
-      try { store = grid.getStore(); } catch (e) { return cb(new Error("sem store")); }
-      if (!store || !window.Ext) return cb(new Error("sem store/Ext"));
-      const di = ctDataIndex(grid, CT_RE_USUARIO);
-      const diData = ctDataIndex(grid, CT_RE_DATA);
-      const hoje = dataHojeBR();
-      const d = new Date();
-      const pad = n => String(n).padStart(2, "0");
-      const iso = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-
-      // cria um clone novo (store isolado) a cada tentativa
-      function criarClone() {
-        const proxyOrig = store.getProxy();
-        const c = Ext.create("Ext.data.Store", {
-          model: store.getModel(),
-          proxy: Ext.create(proxyOrig.$className, Ext.apply({}, proxyOrig.getInitialConfig()))
-        });
-        const pc = c.getProxy();
-        try { if (proxyOrig.getUrl && pc.setUrl) pc.setUrl(proxyOrig.getUrl()); } catch (e) {}
-        try { if (proxyOrig.getExtraParams && pc.setExtraParams) pc.setExtraParams(Ext.apply({}, proxyOrig.getExtraParams())); } catch (e) {}
-        try { c.getSorters().add(store.getSorters().getRange()); } catch (e) {}
-        return c;
-      }
-
-      // monta a lista de filtros a tentar (cada item é um array de Ext.util.Filter + um rótulo p/ log)
-      const candidatos = [];
-      // (a) copiar o filtro de data que já está no store real (melhor, formato exato do IDS)
-      try {
-        const fs = store.getFilters ? store.getFilters().getRange() : [];
-        let temData = false;
-        const copia = fs.map(function (f) {
-          const prop = f.getProperty ? f.getProperty() : f.property;
-          const op   = f.getOperator ? f.getOperator() : f.operator;
-          let v = f.getValue ? f.getValue() : f.value;
-          const ehData = (v instanceof Date) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(String(v == null ? "" : v).trim());
-          if (ehData) { v = (v instanceof Date) ? new Date() : hoje; temData = true; }
-          return new Ext.util.Filter({ property: prop, operator: op, value: v });
-        });
-        if (temData) candidatos.push({ rotulo: "copia do store (data->hoje)", filtros: copia });
-      } catch (e) { console.warn("[IDS-cont] (bg) copiar filtros falhou:", e); }
-      // (b) construir pela coluna "Data da Saída", em vários formatos
-      if (diData) {
-        candidatos.push({ rotulo: "coluna eq dd/mm/aaaa", filtros: [new Ext.util.Filter({ property: diData, operator: "eq", value: hoje })] });
-        candidatos.push({ rotulo: "coluna eq aaaa-mm-dd", filtros: [new Ext.util.Filter({ property: diData, operator: "eq", value: iso })] });
-        candidatos.push({ rotulo: "coluna eq Date",        filtros: [new Ext.util.Filter({ property: diData, operator: "eq", value: d })] });
-        candidatos.push({ rotulo: "coluna sem-op dd/mm/aaaa", filtros: [new Ext.util.Filter({ property: diData, value: hoje })] });
-        candidatos.push({ rotulo: "coluna sem-op aaaa-mm-dd", filtros: [new Ext.util.Filter({ property: diData, value: iso })] });
-      }
-      console.log("[IDS-cont] (bg) di paciente:", di, "| di data:", diData, "| tentativas:", candidatos.length);
-      if (!candidatos.length) return cb(new Error("sem como filtrar em segundo plano"));
-
-      tentar(0, null);
-      function tentar(i, ultimoRes) {
-        if (i >= candidatos.length) {
-          // nenhum retornou registros: devolve o último (provavelmente 0) p/ a UI, mas sem erro
-          return cb(null, ultimoRes || { total: 0, linhas: 0, comPaciente: 0, distintos: 0, di: di });
-        }
-        const clone = criarClone();
-        try { clone.getFilters().add(candidatos[i].filtros); } catch (e) {}
-        let acabou = false;
-        clone.load({
-          start: 0, limit: 100000, params: { start: 0, limit: 100000 },
-          callback: function (records, op, success) {
-            if (acabou) return; acabou = true;
-            const n = (records && records.length) || 0;
-            console.log("[IDS-cont] (bg) tentativa", i, "[" + candidatos[i].rotulo + "] -> registros:", n, success ? "" : "(falhou)");
-            if (success && n > 0) {
-              const res = ctContarRegistros(records, di, records.length);
-              try { clone.destroy(); } catch (e) {}
-              return cb(null, res);
-            }
-            const resVazio = success ? { total: 0, linhas: 0, comPaciente: 0, distintos: 0, di: di } : ultimoRes;
-            try { clone.destroy(); } catch (e) {}
-            tentar(i + 1, resVazio);
-          }
-        });
       }
     }
 
@@ -1322,8 +1236,6 @@
       if (!btns.length) { try { btns = Ext.ComponentQuery.query("button"); } catch (e) { return false; } }
 
       const texto = b => ((b.iconCls || "") + " " + (b.tooltip || "") + " " + (b.text || "") + " " + (b.glyph || "")).toString();
-      try { console.log("[IDS-cont] botões no escopo da pesquisa:", btns.slice(0, 12).map(texto)); } catch (e) {}
-
       const ehAdd   = b => /add|plus|incluir|novo|mais|\+/i.test(texto(b));
       const ehBusca = b => /search|find|magnif|lupa|pesquis|filtr/i.test(texto(b));
 
@@ -1331,7 +1243,6 @@
       if (!alvo) alvo = btns.find(b => !ehAdd(b));   // qualquer botão que não seja o "+"
       if (!alvo) return false;
 
-      try { console.log("[IDS-cont] clicando botão de pesquisa:", texto(alvo).trim()); } catch (e) {}
       try { if (typeof alvo.fireHandler === "function") { alvo.fireHandler(); return true; } } catch (e) {}
       try { if (typeof alvo.handler === "function") { alvo.handler.call(alvo.scope || alvo, alvo); return true; } } catch (e) {}
       try { if (alvo.el && alvo.el.dom) { alvo.el.dom.click(); return true; } } catch (e) {}
@@ -1400,14 +1311,8 @@
     // garante Campos = "Data da Saída". Devolve true se achou o combo de Campos.
     function ctPrepararCamposData() {
       const combos = ctCombosPesquisa();
-      console.log("[IDS-cont] combos encontrados:", combos.length);
       const campos = ctComboComOpcao(combos, /Data da Sa.da/i);
-      console.log("[IDS-cont] combo Campos achado:", !!campos,
-                  campos ? ("| valor atual: " + (campos.getValue ? campos.getValue() : "?")) : "");
-      if (campos) {
-        const ok = ctSetCombo(campos, /^\s*Data da Sa.da\s*$/i);
-        console.log("[IDS-cont] Campos -> Data da Saída:", ok, "| valor agora:", campos.getValue ? campos.getValue() : "?");
-      }
+      if (campos) ctSetCombo(campos, /^\s*Data da Sa.da\s*$/i);
       return !!campos;
     }
 
@@ -1416,8 +1321,7 @@
       try {
         const combos = ctCombosPesquisa();
         const oper = ctComboComOpcao(combos, /^\s*Igual\s*$/i);
-        if (oper) { ctSetCombo(oper, /^\s*Igual\s*$/i); console.log("[IDS-cont] operador ajustado para Igual"); }
-        else console.log("[IDS-cont] combo de operador (Igual) não encontrado");
+        if (oper) ctSetCombo(oper, /^\s*Igual\s*$/i);
       } catch (e) { console.warn("[IDS-cont] ajuste do operador falhou:", e); }
       ctPreencherFiltroEPesquisar(hoje);
     }
@@ -1445,7 +1349,6 @@
       campo.focus();
       ["keydown", "keypress", "keyup"].forEach(t =>
         campo.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })));
-      console.log("[IDS-cont] Filtro preenchido com", hoje, "e pesquisa disparada");
       return true;
     }
 
@@ -1475,7 +1378,6 @@
               const novo = (v instanceof Date) ? new Date() : hoje;
               try { if (f.setValue) f.setValue(novo); else f.value = novo; } catch (e) { try { f.value = novo; } catch (e2) {} }
               achou = true;
-              console.log("[IDS-cont] (fallback) filtro de data do store atualizado para hoje:", hoje);
             }
           });
         }
@@ -1488,28 +1390,12 @@
       return false;
     }
 
-    // pesquisa HOJE, ESPERA a lista realmente carregar (poll) e então conta
+    // pesquisa HOJE (Data da Saída), espera a lista carregar e então conta
     function ctPesquisarHojeEContar(grid, cb) {
-      // garante que estamos na aba "Pesquisa" antes de recarregar a lista;
-      // sem isso, recarregar estando na "Manutenção" reabre a saída da 1ª pessoa.
-      ctAtivarAbaPesquisa();
-
-      // BLOQUEIA a seleção da 1ª linha durante a pesquisa: é essa seleção que carrega
-      // a ficha da pessoa na Manutenção. Enquanto o veto está ativo, nada é selecionado.
-      let sm = null, veto = null, vetoLiberado = false;
-      try {
-        sm = grid.getSelectionModel ? grid.getSelectionModel() : null;
-        if (sm && sm.on) { veto = function () { return false; }; sm.on("beforeselect", veto); }
-      } catch (e) {}
-      function liberarSelecao() {
-        if (vetoLiberado) return; vetoLiberado = true;
-        try { if (sm && veto && sm.un) sm.un("beforeselect", veto); } catch (e) {}
-      }
-      setTimeout(liberarSelecao, 12000);   // trava de segurança: nunca deixa a seleção bloqueada demais
+      ctAtivarAbaPesquisa();   // garante que estamos na aba Pesquisa antes de pesquisar
 
       setTimeout(function () {
-        const disparou = ctDispararPesquisaHoje(grid);
-        console.log("[IDS-cont] disparo da pesquisa de hoje:", disparou);
+        ctDispararPesquisaHoje(grid);
 
         let store = null;
         try { store = grid.getStore(); } catch (e) {}
@@ -1520,29 +1406,7 @@
           contou = true;
           ctContarTudo(grid, function (err, res) {
             cb(err, res);
-            // ESVAZIA a lista da tela depois de contar: assim a Manutenção não tem a 1ª linha
-            // para carregar e fica limpa. Também limpa a seleção e mantém você na aba Pesquisa.
-            function limparTudo() {
-              try {
-                if (sm) {
-                  if (sm.deselectAll) sm.deselectAll();
-                  if (sm.clearSelections) sm.clearSelections();
-                }
-              } catch (e) {}
-              try {
-                const st = grid.getStore ? grid.getStore() : null;
-                if (st) {
-                  if (st.removeAll) st.removeAll();
-                  else if (st.loadData) st.loadData([]);
-                }
-                const v = grid.getView ? grid.getView() : null;
-                if (v && v.refresh) v.refresh();
-              } catch (e) {}
-              ctAtivarAbaPesquisa();
-            }
-            limparTudo();
-            setTimeout(limparTudo, 500);
-            setTimeout(function () { limparTudo(); liberarSelecao(); }, 1300);
+            ctAtivarAbaPesquisa();   // mantém você na aba Pesquisa (não na Manutenção)
           });
         }
 
@@ -1552,10 +1416,10 @@
           try { carregando = store && store.isLoading ? store.isLoading() : false; } catch (e) {}
           try { total = store ? (store.getTotalCount ? store.getTotalCount() : store.getCount()) : 0; } catch (e) {}
           const tempo = Date.now() - t0;
-          if (!carregando && total > 0) { clearInterval(iv); contarUmaVez(); return; }   // carregou com resultado
-          if (tempo > 7000) { clearInterval(iv); contarUmaVez(); return; }                // desiste: conta o que houver (pode ser 0)
+          if (!carregando && total > 0) { clearInterval(iv); contarUmaVez(); return; }
+          if (tempo > 7000) { clearInterval(iv); contarUmaVez(); return; }
         }, 300);
-      }, 300);   // tempo p/ a aba Pesquisa aparecer antes de pesquisar
+      }, 300);
     }
 
     // ---- interface: botão + caixinha de resultado ----
@@ -1603,7 +1467,6 @@
             '<span style="font-size:12px;opacity:.85">Tente de novo. (detalhe no console: F12)</span>');
           return;
         }
-        console.log("[IDS-cont] resultado:", res);
         if (!res.di) {
           ctMostrarCaixa('<div style="font-size:30px;font-weight:bold;margin:2px 0">' + res.linhas + '</div>' +
             '<span style="font-size:12px;opacity:.85">linhas (não achei a coluna "Nome do Usuário")</span>');
@@ -1636,7 +1499,6 @@
       } catch (e) { /* ignora */ }
     }, 1000);
 
-    console.log("[IDS-cont] contador de atendimentos ativo");
   } catch (e) { console.warn("[IDS-cont] bloco do contador falhou (o resto segue normal):", e); }
 
 })();
