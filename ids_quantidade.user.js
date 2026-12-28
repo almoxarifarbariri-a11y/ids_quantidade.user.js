@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.9.0
+// @version      1.9.1
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -1194,10 +1194,120 @@
       }
     }
 
+    // acha o campo "Filtro:" da barra de pesquisa (onde se digita a data)
+    function ctCampoFiltro() {
+      const lbl = [...document.querySelectorAll("label")]
+        .filter(l => l.offsetParent !== null)
+        .find(l => /^Filtro:?$/i.test((l.textContent || "").trim().replace(/\s+/g, " ")));
+      if (lbl && lbl.getAttribute("for")) {
+        const c = document.getElementById(lbl.getAttribute("for"));
+        if (c) return c;
+      }
+      return null;
+    }
+
+    // tenta clicar no botão de pesquisa (lupa) da barra
+    function ctClicarPesquisar() {
+      if (!(window.Ext && Ext.ComponentQuery)) return false;
+      let btns = [];
+      try { btns = Ext.ComponentQuery.query("button"); } catch (e) { return false; }
+      const alvo = btns.find(function (b) {
+        const t = ((b.iconCls || "") + " " + (b.tooltip || "") + " " + (b.text || "") + " " + (b.glyph || "")).toString();
+        return /search|find|magnif|lupa|pesquis/i.test(t);
+      });
+      if (!alvo) return false;
+      try { if (typeof alvo.fireHandler === "function") { alvo.fireHandler(); return true; } } catch (e) {}
+      try { if (typeof alvo.handler === "function") { alvo.handler.call(alvo.scope || alvo, alvo); return true; } } catch (e) {}
+      try { if (alvo.el && alvo.el.dom) { alvo.el.dom.click(); return true; } } catch (e) {}
+      return false;
+    }
+
+    // dispara a pesquisa pela DATA DE HOJE (data atual). Devolve true se conseguiu disparar algo.
+    function ctDispararPesquisaHoje(grid) {
+      const hoje = dataHojeBR();   // data atual (reaproveitada do bip)
+
+      // PLANO A: atualiza o filtro de data que já está no store e recarrega (não mexe na tela)
+      try {
+        const store = grid.getStore();
+        const fs = store && store.getFilters ? store.getFilters() : null;
+        let achou = false;
+        if (fs && fs.each) {
+          fs.each(function (f) {
+            let v = f.getValue ? f.getValue() : f.value;
+            const ehData = (v instanceof Date) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(String(v == null ? "" : v).trim());
+            if (ehData) {
+              const novo = (v instanceof Date) ? new Date() : hoje;
+              try { if (f.setValue) f.setValue(novo); else f.value = novo; } catch (e) { try { f.value = novo; } catch (e2) {} }
+              achou = true;
+              console.log("[IDS-cont] filtro de data do store atualizado para hoje:", hoje);
+            }
+          });
+        }
+        if (achou) {
+          try { store.reload(); } catch (e) { try { store.load(); } catch (e2) {} }
+          return true;
+        }
+      } catch (e) { console.warn("[IDS-cont] plano A (refiltrar store) falhou:", e); }
+
+      // PLANO B: digita a data no campo "Filtro:" e dispara a pesquisa (lupa + Enter)
+      try {
+        const campo = ctCampoFiltro();
+        if (campo) {
+          const cmp = window.Ext && campo.dataset ? Ext.getCmp(campo.dataset.componentid) : null;
+          if (cmp && cmp.setValue) {
+            const ehData = /date/i.test(cmp.xtype || "") || !!cmp.format;
+            cmp.setValue(ehData ? new Date() : hoje);
+            if (cmp.checkChange) cmp.checkChange();
+          } else {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+            setter.call(campo, hoje);
+            campo.dispatchEvent(new Event("input", { bubbles: true }));
+            campo.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          ctClicarPesquisar();
+          campo.focus();
+          ["keydown", "keypress", "keyup"].forEach(t =>
+            campo.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })));
+          console.log("[IDS-cont] plano B (campo Filtro) disparado com a data de hoje:", hoje);
+          return true;
+        }
+      } catch (e) { console.warn("[IDS-cont] plano B (campo Filtro) falhou:", e); }
+
+      return false;
+    }
+
+    // pesquisa HOJE, espera a lista recarregar e então conta
+    function ctPesquisarHojeEContar(grid, cb) {
+      let contou = false;
+      let store = null;
+      try { store = grid.getStore(); } catch (e) {}
+
+      function contarAgora() {
+        if (contou) return;
+        contou = true;
+        try { if (store && store.un) store.un("load", aoCarregar); } catch (e) {}
+        ctContarTudo(grid, cb);
+      }
+      function aoCarregar() { setTimeout(contarAgora, 200); }   // dá um tempinho p/ o grid assentar
+
+      try { if (store && store.on) store.on("load", aoCarregar); } catch (e) {}
+
+      const disparou = ctDispararPesquisaHoje(grid);
+      console.log("[IDS-cont] disparo da pesquisa de hoje:", disparou);
+
+      if (!disparou) {
+        // não consegui pesquisar sozinho: conta o que já estiver na tela
+        contarAgora();
+        return;
+      }
+      // garantia: se o evento "load" não vier, conta assim mesmo
+      setTimeout(contarAgora, 3500);
+    }
+
     // ---- interface: botão + caixinha de resultado ----
     const ctBtn = document.createElement("button");
     ctBtn.type = "button";
-    ctBtn.textContent = "Contar atendimentos";
+    ctBtn.textContent = "Atendimentos de hoje";
     ctBtn.style.cssText = "position:fixed;bottom:34px;right:14px;z-index:2147483000;display:none;" +
       "padding:8px 14px;border:0;border-radius:8px;background:#2e7d32;color:#fff;" +
       "font:bold 13px Arial;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.4)";
@@ -1224,13 +1334,13 @@
     ctBtn.addEventListener("click", function () {
       if (ctOcupado) return;
       const grid = ctAcharGrid();
-      if (!grid) { ctMostrarCaixa('<span style="color:#ffcf99">Abra a tela de Saídas de Insumos e faça a pesquisa primeiro.</span>'); return; }
+      if (!grid) { ctMostrarCaixa('<span style="color:#ffcf99">Abra a tela de Saídas de Insumos primeiro.</span>'); return; }
       ctOcupado = true;
-      ctBtn.textContent = "Contando...";
+      ctBtn.textContent = "Pesquisando...";
       ctBtn.style.background = "#555";
-      ctContarTudo(grid, function (err, res) {
+      ctPesquisarHojeEContar(grid, function (err, res) {
         ctOcupado = false;
-        ctBtn.textContent = "Contar atendimentos";
+        ctBtn.textContent = "Atendimentos de hoje";
         ctBtn.style.background = "#2e7d32";
         if (err) {
           console.warn("[IDS-cont] erro ao contar:", err && err.message ? err.message : err);
