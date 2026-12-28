@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.4
+// @version      2.5
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.10 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.11 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1538,9 +1538,11 @@
                          val: v, tipo: (v instanceof Date ? "Date" : typeof v) };
               }));
               const px = st && st.getProxy ? st.getProxy() : null;
+              let epStr = "?";
+              try { epStr = JSON.stringify(px && px.getExtraParams ? px.getExtraParams() : {}); } catch (e) { epStr = "(não serializou)"; }
               console.log("[IDS-cont] DIAG proxy url:", px && px.getUrl ? px.getUrl() : "?",
-                          "| extraParams:", px && px.getExtraParams ? px.getExtraParams() : "?",
                           "| filterParam:", px && px.getFilterParam ? px.getFilterParam() : "?");
+              console.log("[IDS-cont] DIAG extraParams:", epStr);
             } catch (e) { console.warn("[IDS-cont] DIAG falhou:", e); }
 
             // limpa qualquer seleção e mantém você na aba Pesquisa; depois libera a seleção normal
