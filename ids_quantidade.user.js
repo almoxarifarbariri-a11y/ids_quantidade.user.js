@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.9.4
+// @version      1.9.5
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.1 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.2 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1115,6 +1115,25 @@
       return visivel || qualquer;
     }
 
+    // true = a aba "Saídas de Insumos" é a ativa | false = existe mas não é a ativa (ou foi fechada)
+    // null = não deu para saber pelas abas (aí cai no detector pela grade)
+    const CT_RE_TELA = /Sa.das de Insumos/i;
+    function ctTelaSaidasAtiva() {
+      try {
+        if (!(window.Ext && Ext.ComponentQuery)) return null;
+        const tps = Ext.ComponentQuery.query("tabpanel");
+        for (const tp of tps) {
+          const tabs = (tp.items && tp.items.items) ? tp.items.items : [];
+          const temSaidas = tabs.some(t => CT_RE_TELA.test(t.title || ""));
+          if (!temSaidas) continue;                 // esse tabpanel não é o das telas abertas
+          let ativa = null;
+          try { ativa = tp.getActiveTab ? tp.getActiveTab() : null; } catch (e) {}
+          return !!(ativa && CT_RE_TELA.test(ativa.title || ""));
+        }
+        return false;   // nenhuma aba "Saídas de Insumos" aberta
+      } catch (e) { return null; }
+    }
+
     function ctDataIndex(grid, regex) {
       let cols = [];
       try { cols = grid.getColumns ? grid.getColumns() : []; } catch (e) {}
@@ -1471,11 +1490,17 @@
     });
 
     // mostra o botão só quando a grade de Saídas está na tela; esconde no resto (ex.: tela de bip)
+    function ctDeveMostrar() {
+      const ativa = ctTelaSaidasAtiva();
+      if (ativa === true) return true;
+      if (ativa === false) return false;
+      return !!ctAcharGrid();   // não deu p/ saber pelas abas: usa o detector pela grade
+    }
     setInterval(function () {
       try {
-        const temGrade = !!ctAcharGrid();
-        ctBtn.style.display = temGrade ? "block" : "none";
-        if (!temGrade) ctCaixa.style.display = "none";
+        const mostrar = ctDeveMostrar();
+        ctBtn.style.display = mostrar ? "block" : "none";
+        if (!mostrar) ctCaixa.style.display = "none";
         if (document.body && !ctBtn.isConnected) document.body.appendChild(ctBtn);
         if (document.body && !ctCaixa.isConnected) document.body.appendChild(ctCaixa);
       } catch (e) { /* ignora */ }
