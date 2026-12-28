@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.9.7
+// @version      1.9.8
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.5 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.6 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1213,6 +1213,68 @@
       }
     }
 
+    // CONTA EM SEGUNDO PLANO: carrega os dados de hoje numa cópia (clone) e conta,
+    // SEM rodar a pesquisa na tela, SEM mexer na grade/seleção/Manutenção. cb(err, res).
+    function ctContarHojeBackground(grid, cb) {
+      let store;
+      try { store = grid.getStore(); } catch (e) { return cb(new Error("sem store")); }
+      if (!store || !window.Ext) return cb(new Error("sem store/Ext"));
+      const di = ctDataIndex(grid, CT_RE_USUARIO);
+      const diData = ctDataIndex(grid, CT_RE_DATA);
+      const hoje = dataHojeBR();
+
+      let clone;
+      try {
+        const proxyOrig = store.getProxy();
+        clone = Ext.create("Ext.data.Store", {
+          model: store.getModel(),
+          proxy: Ext.create(proxyOrig.$className, Ext.apply({}, proxyOrig.getInitialConfig()))
+        });
+        const pc = clone.getProxy();
+        try { if (proxyOrig.getUrl && pc.setUrl) pc.setUrl(proxyOrig.getUrl()); } catch (e) {}
+        try { if (proxyOrig.getExtraParams && pc.setExtraParams) pc.setExtraParams(Ext.apply({}, proxyOrig.getExtraParams())); } catch (e) {}
+        try { clone.getSorters().add(store.getSorters().getRange()); } catch (e) {}
+
+        // monta o filtro "Data da Saída = hoje" SÓ no clone (não toca no store real)
+        let aplicouFiltro = false;
+        const novos = [];
+        try {
+          const fs = store.getFilters ? store.getFilters().getRange() : [];
+          fs.forEach(function (f) {
+            const prop = f.getProperty ? f.getProperty() : f.property;
+            const op   = f.getOperator ? f.getOperator() : f.operator;
+            let v = f.getValue ? f.getValue() : f.value;
+            const ehData = (v instanceof Date) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(String(v == null ? "" : v).trim());
+            if (ehData) { v = (v instanceof Date) ? new Date() : hoje; aplicouFiltro = true; }
+            novos.push(new Ext.util.Filter({ property: prop, operator: op, value: v }));
+          });
+        } catch (e) { console.warn("[IDS-cont] (bg) copiar filtros falhou:", e); }
+
+        // se o store real não tinha filtro de data, cria um pela coluna "Data da Saída"
+        if (!aplicouFiltro && diData) {
+          novos.push(new Ext.util.Filter({ property: diData, operator: "eq", value: hoje }));
+          aplicouFiltro = true;
+          console.log("[IDS-cont] (bg) filtro de data criado pela coluna:", diData, "=", hoje);
+        }
+        if (novos.length) { try { clone.getFilters().add(novos); } catch (e) {} }
+        console.log("[IDS-cont] (bg) filtro de data aplicado?", aplicouFiltro, "| di paciente:", di, "| di data:", diData);
+        if (!aplicouFiltro) { try { clone.destroy(); } catch (e) {} return cb(new Error("sem filtro de data p/ segundo plano")); }
+      } catch (e) { return cb(e); }
+
+      try {
+        clone.load({
+          start: 0, limit: 100000, params: { start: 0, limit: 100000 },
+          callback: function (records, op, success) {
+            if (!success) { try { clone.destroy(); } catch (e) {} return cb(new Error("falha ao carregar (segundo plano)")); }
+            const regs = (records && records.length) ? records : (function () { try { return clone.getRange(); } catch (e) { return []; } })();
+            const res = ctContarRegistros(regs, di, regs.length);
+            try { clone.destroy(); } catch (e) {}
+            cb(null, res);
+          }
+        });
+      } catch (e) { cb(e); }
+    }
+
     // acha o campo "Filtro:" da barra de pesquisa (onde se digita a data)
     function ctCampoFiltro() {
       const lbl = [...document.querySelectorAll("label")]
@@ -1491,16 +1553,17 @@
       const grid = ctAcharGrid();
       if (!grid) { ctMostrarCaixa('<span style="color:#ffcf99">Abra a tela de Saídas de Insumos primeiro.</span>'); return; }
       ctOcupado = true;
-      ctBtn.textContent = "Pesquisando...";
+      ctBtn.textContent = "Contando...";
       ctBtn.style.background = "#555";
-      ctPesquisarHojeEContar(grid, function (err, res) {
+
+      function mostrar(err, res) {
         ctOcupado = false;
         ctBtn.textContent = "Atendimentos de hoje";
         ctBtn.style.background = "#2e7d32";
         if (err) {
           console.warn("[IDS-cont] erro ao contar:", err && err.message ? err.message : err);
           ctMostrarCaixa('<span style="color:#ff9b9b">Não consegui ler a lista.</span><br>' +
-            '<span style="font-size:12px;opacity:.85">Tente de novo após a lista carregar. (detalhe no console: F12)</span>');
+            '<span style="font-size:12px;opacity:.85">Tente de novo. (detalhe no console: F12)</span>');
           return;
         }
         console.log("[IDS-cont] resultado:", res);
@@ -1513,6 +1576,16 @@
           '<div style="font-size:34px;font-weight:bold;margin:2px 0;color:#7ee787">' + res.comPaciente + '</div>' +
           '<div style="font-size:12px;opacity:.9">atendimentos</div>'
         );
+      }
+
+      // 1º: conta em segundo plano (NÃO mexe na tela). Se falhar, cai na busca visível.
+      ctContarHojeBackground(grid, function (err, res) {
+        if (err) {
+          console.warn("[IDS-cont] segundo plano falhou, tentando pela tela:", err && err.message ? err.message : err);
+          ctPesquisarHojeEContar(grid, mostrar);
+          return;
+        }
+        mostrar(null, res);
       });
     });
 
