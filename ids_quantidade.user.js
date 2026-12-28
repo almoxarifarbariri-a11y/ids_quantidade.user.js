@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.2 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.4 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1225,23 +1225,29 @@
       return null;
     }
 
-    // tenta clicar no botão de pesquisa (lupa) da barra, procurando SÓ perto do campo "Filtro"
-    // (não encosta nas luparzinhas de busca dos campos da Manutenção)
+    // clica no botão de pesquisa (lupa) da barra do Filtro. NUNCA clica no "+".
     function ctClicarPesquisar(campoRef) {
       if (!(window.Ext && Ext.ComponentQuery)) return false;
-      let escopo = null;
+      let tb = null;
       try {
         const cmp = campoRef && campoRef.dataset ? Ext.getCmp(campoRef.dataset.componentid) : null;
-        if (cmp && cmp.up) escopo = cmp.up("toolbar") || cmp.up("panel");
+        if (cmp && cmp.up) tb = cmp.up("toolbar") || cmp.up("fieldcontainer") || cmp.up("panel");
       } catch (e) {}
       let btns = [];
-      try { btns = (escopo && escopo.query) ? escopo.query("button") : Ext.ComponentQuery.query("button"); }
-      catch (e) { try { btns = Ext.ComponentQuery.query("button"); } catch (e2) { return false; } }
-      const alvo = btns.find(function (b) {
-        const t = ((b.iconCls || "") + " " + (b.tooltip || "") + " " + (b.text || "") + " " + (b.glyph || "")).toString();
-        return /search|find|magnif|lupa|pesquis/i.test(t);
-      });
+      try { btns = (tb && tb.query) ? tb.query("button") : []; } catch (e) {}
+      if (!btns.length) { try { btns = Ext.ComponentQuery.query("button"); } catch (e) { return false; } }
+
+      const texto = b => ((b.iconCls || "") + " " + (b.tooltip || "") + " " + (b.text || "") + " " + (b.glyph || "")).toString();
+      try { console.log("[IDS-cont] botões no escopo da pesquisa:", btns.slice(0, 12).map(texto)); } catch (e) {}
+
+      const ehAdd   = b => /add|plus|incluir|novo|mais|\+/i.test(texto(b));
+      const ehBusca = b => /search|find|magnif|lupa|pesquis|filtr/i.test(texto(b));
+
+      let alvo = btns.find(ehBusca);
+      if (!alvo) alvo = btns.find(b => !ehAdd(b));   // qualquer botão que não seja o "+"
       if (!alvo) return false;
+
+      try { console.log("[IDS-cont] clicando botão de pesquisa:", texto(alvo).trim()); } catch (e) {}
       try { if (typeof alvo.fireHandler === "function") { alvo.fireHandler(); return true; } } catch (e) {}
       try { if (typeof alvo.handler === "function") { alvo.handler.call(alvo.scope || alvo, alvo); return true; } } catch (e) {}
       try { if (alvo.el && alvo.el.dom) { alvo.el.dom.click(); return true; } } catch (e) {}
@@ -1398,38 +1404,50 @@
       return false;
     }
 
-    // pesquisa HOJE, espera a lista recarregar e então conta
+    // pesquisa HOJE, ESPERA a lista realmente carregar (poll) e então conta
     function ctPesquisarHojeEContar(grid, cb) {
       // garante que estamos na aba "Pesquisa" antes de recarregar a lista;
       // sem isso, recarregar estando na "Manutenção" reabre a saída da 1ª pessoa.
       ctAtivarAbaPesquisa();
 
       setTimeout(function () {
-        let contou = false;
-        let store = null;
-        try { store = grid.getStore(); } catch (e) {}
-
-        function contarAgora() {
-          if (contou) return;
-          contou = true;
-          try { if (store && store.un) store.un("load", aoCarregar); } catch (e) {}
-          ctContarTudo(grid, cb);
-        }
-        function aoCarregar() { setTimeout(contarAgora, 200); }   // dá um tempinho p/ o grid assentar
-
-        try { if (store && store.on) store.on("load", aoCarregar); } catch (e) {}
-
         const disparou = ctDispararPesquisaHoje(grid);
         console.log("[IDS-cont] disparo da pesquisa de hoje:", disparou);
 
-        if (!disparou) {
-          // não consegui pesquisar sozinho: conta o que já estiver na tela
-          contarAgora();
-          return;
+        let store = null;
+        try { store = grid.getStore(); } catch (e) {}
+        const t0 = Date.now();
+        let contou = false;
+        function contarUmaVez() {
+          if (contou) return;
+          contou = true;
+          ctContarTudo(grid, function (err, res) {
+            cb(err, res);
+            // o IDS abre a Manutenção da 1ª linha ao selecioná-la: limpa a seleção e volta p/ a Pesquisa
+            function voltarPesquisa() {
+              try {
+                const sm = grid.getSelectionModel && grid.getSelectionModel();
+                if (sm && sm.deselectAll) sm.deselectAll();
+              } catch (e) {}
+              ctAtivarAbaPesquisa();
+            }
+            voltarPesquisa();
+            setTimeout(voltarPesquisa, 400);
+            setTimeout(voltarPesquisa, 1000);
+            setTimeout(voltarPesquisa, 1700);
+          });
         }
-        // garantia: se o evento "load" não vier, conta assim mesmo
-        setTimeout(contarAgora, 3500);
-      }, 250);   // tempo p/ a aba Pesquisa aparecer antes de recarregar
+
+        // espera até a lista parar de carregar E ter resultado (ou estourar o tempo)
+        const iv = setInterval(function () {
+          let carregando = false, total = 0;
+          try { carregando = store && store.isLoading ? store.isLoading() : false; } catch (e) {}
+          try { total = store ? (store.getTotalCount ? store.getTotalCount() : store.getCount()) : 0; } catch (e) {}
+          const tempo = Date.now() - t0;
+          if (!carregando && total > 0) { clearInterval(iv); contarUmaVez(); return; }   // carregou com resultado
+          if (tempo > 7000) { clearInterval(iv); contarUmaVez(); return; }                // desiste: conta o que houver (pode ser 0)
+        }, 300);
+      }, 300);   // tempo p/ a aba Pesquisa aparecer antes de pesquisar
     }
 
     // ---- interface: botão + caixinha de resultado ----
