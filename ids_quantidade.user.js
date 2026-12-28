@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.9.1
+// @version      1.9.2
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -1206,11 +1206,18 @@
       return null;
     }
 
-    // tenta clicar no botão de pesquisa (lupa) da barra
-    function ctClicarPesquisar() {
+    // tenta clicar no botão de pesquisa (lupa) da barra, procurando SÓ perto do campo "Filtro"
+    // (não encosta nas luparzinhas de busca dos campos da Manutenção)
+    function ctClicarPesquisar(campoRef) {
       if (!(window.Ext && Ext.ComponentQuery)) return false;
+      let escopo = null;
+      try {
+        const cmp = campoRef && campoRef.dataset ? Ext.getCmp(campoRef.dataset.componentid) : null;
+        if (cmp && cmp.up) escopo = cmp.up("toolbar") || cmp.up("panel");
+      } catch (e) {}
       let btns = [];
-      try { btns = Ext.ComponentQuery.query("button"); } catch (e) { return false; }
+      try { btns = (escopo && escopo.query) ? escopo.query("button") : Ext.ComponentQuery.query("button"); }
+      catch (e) { try { btns = Ext.ComponentQuery.query("button"); } catch (e2) { return false; } }
       const alvo = btns.find(function (b) {
         const t = ((b.iconCls || "") + " " + (b.tooltip || "") + " " + (b.text || "") + " " + (b.glyph || "")).toString();
         return /search|find|magnif|lupa|pesquis/i.test(t);
@@ -1219,6 +1226,30 @@
       try { if (typeof alvo.fireHandler === "function") { alvo.fireHandler(); return true; } } catch (e) {}
       try { if (typeof alvo.handler === "function") { alvo.handler.call(alvo.scope || alvo, alvo); return true; } } catch (e) {}
       try { if (alvo.el && alvo.el.dom) { alvo.el.dom.click(); return true; } } catch (e) {}
+      return false;
+    }
+
+    // ativa a aba "Pesquisa" (para não recarregar a lista estando na "Manutenção" de alguém)
+    function ctAtivarAbaPesquisa() {
+      try {
+        if (window.Ext && Ext.ComponentQuery) {
+          const tps = Ext.ComponentQuery.query("tabpanel");
+          for (const tp of tps) {
+            const tabs = (tp.items && tp.items.items) ? tp.items.items : [];
+            const alvo = tabs.find(t => /^\s*Pesquisa\s*$/i.test((t.title || "")));
+            if (alvo) {
+              try { if (tp.getActiveTab && tp.getActiveTab() === alvo) return true; } catch (e) {}
+              try { tp.setActiveTab(alvo); return true; } catch (e) {}
+            }
+          }
+        }
+      } catch (e) {}
+      // plano B: clica no rótulo da aba "Pesquisa"
+      try {
+        const tab = [...document.querySelectorAll(".x-tab, .x-tab-inner, span")]
+          .find(el => el.offsetParent !== null && /^\s*Pesquisa\s*$/i.test((el.textContent || "").trim()));
+        if (tab) { (tab.closest(".x-tab") || tab).click(); return true; }
+      } catch (e) {}
       return false;
     }
 
@@ -1264,7 +1295,7 @@
             campo.dispatchEvent(new Event("input", { bubbles: true }));
             campo.dispatchEvent(new Event("change", { bubbles: true }));
           }
-          ctClicarPesquisar();
+          ctClicarPesquisar(campo);
           campo.focus();
           ["keydown", "keypress", "keyup"].forEach(t =>
             campo.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })));
@@ -1278,30 +1309,36 @@
 
     // pesquisa HOJE, espera a lista recarregar e então conta
     function ctPesquisarHojeEContar(grid, cb) {
-      let contou = false;
-      let store = null;
-      try { store = grid.getStore(); } catch (e) {}
+      // garante que estamos na aba "Pesquisa" antes de recarregar a lista;
+      // sem isso, recarregar estando na "Manutenção" reabre a saída da 1ª pessoa.
+      ctAtivarAbaPesquisa();
 
-      function contarAgora() {
-        if (contou) return;
-        contou = true;
-        try { if (store && store.un) store.un("load", aoCarregar); } catch (e) {}
-        ctContarTudo(grid, cb);
-      }
-      function aoCarregar() { setTimeout(contarAgora, 200); }   // dá um tempinho p/ o grid assentar
+      setTimeout(function () {
+        let contou = false;
+        let store = null;
+        try { store = grid.getStore(); } catch (e) {}
 
-      try { if (store && store.on) store.on("load", aoCarregar); } catch (e) {}
+        function contarAgora() {
+          if (contou) return;
+          contou = true;
+          try { if (store && store.un) store.un("load", aoCarregar); } catch (e) {}
+          ctContarTudo(grid, cb);
+        }
+        function aoCarregar() { setTimeout(contarAgora, 200); }   // dá um tempinho p/ o grid assentar
 
-      const disparou = ctDispararPesquisaHoje(grid);
-      console.log("[IDS-cont] disparo da pesquisa de hoje:", disparou);
+        try { if (store && store.on) store.on("load", aoCarregar); } catch (e) {}
 
-      if (!disparou) {
-        // não consegui pesquisar sozinho: conta o que já estiver na tela
-        contarAgora();
-        return;
-      }
-      // garantia: se o evento "load" não vier, conta assim mesmo
-      setTimeout(contarAgora, 3500);
+        const disparou = ctDispararPesquisaHoje(grid);
+        console.log("[IDS-cont] disparo da pesquisa de hoje:", disparou);
+
+        if (!disparou) {
+          // não consegui pesquisar sozinho: conta o que já estiver na tela
+          contarAgora();
+          return;
+        }
+        // garantia: se o evento "load" não vier, conta assim mesmo
+        setTimeout(contarAgora, 3500);
+      }, 250);   // tempo p/ a aba Pesquisa aparecer antes de recarregar
     }
 
     // ---- interface: botão + caixinha de resultado ----
