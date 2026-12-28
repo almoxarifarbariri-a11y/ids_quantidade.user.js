@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.3
+// @version      2.4
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.9 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.10 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1529,6 +1529,18 @@
               const r0 = st && st.getAt ? st.getAt(0) : null;
               console.log("[IDS-cont] DIAG selModel:", smD && smD.$className, "| deselectAll?", !!(smD && smD.deselectAll),
                           "| selecionados:", selAntes, "| store getAt(0):", (r0 && diU ? r0.get(diU) : "(vazio)"));
+              // formato EXATO do filtro que a pesquisa da tela usou (p/ reproduzir no segundo plano)
+              const fs = st && st.getFilters ? st.getFilters().getRange() : [];
+              console.log("[IDS-cont] DIAG filtros do store:", fs.map(function (f) {
+                const v = f.getValue ? f.getValue() : f.value;
+                return { prop: f.getProperty ? f.getProperty() : f.property,
+                         op: f.getOperator ? f.getOperator() : f.operator,
+                         val: v, tipo: (v instanceof Date ? "Date" : typeof v) };
+              }));
+              const px = st && st.getProxy ? st.getProxy() : null;
+              console.log("[IDS-cont] DIAG proxy url:", px && px.getUrl ? px.getUrl() : "?",
+                          "| extraParams:", px && px.getExtraParams ? px.getExtraParams() : "?",
+                          "| filterParam:", px && px.getFilterParam ? px.getFilterParam() : "?");
             } catch (e) { console.warn("[IDS-cont] DIAG falhou:", e); }
 
             // limpa qualquer seleção e mantém você na aba Pesquisa; depois libera a seleção normal
