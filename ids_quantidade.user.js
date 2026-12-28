@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.1
+// @version      2.2
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.6 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.7 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1215,6 +1215,8 @@
 
     // CONTA EM SEGUNDO PLANO: carrega os dados de hoje numa cópia (clone) e conta,
     // SEM rodar a pesquisa na tela, SEM mexer na grade/seleção/Manutenção. cb(err, res).
+    // Tenta vários formatos de data até um retornar registros (o servidor pode esperar
+    // dd/mm/aaaa, aaaa-mm-dd, objeto Data, com ou sem operador).
     function ctContarHojeBackground(grid, cb) {
       let store;
       try { store = grid.getStore(); } catch (e) { return cb(new Error("sem store")); }
@@ -1222,57 +1224,77 @@
       const di = ctDataIndex(grid, CT_RE_USUARIO);
       const diData = ctDataIndex(grid, CT_RE_DATA);
       const hoje = dataHojeBR();
+      const d = new Date();
+      const pad = n => String(n).padStart(2, "0");
+      const iso = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 
-      let clone;
-      try {
+      // cria um clone novo (store isolado) a cada tentativa
+      function criarClone() {
         const proxyOrig = store.getProxy();
-        clone = Ext.create("Ext.data.Store", {
+        const c = Ext.create("Ext.data.Store", {
           model: store.getModel(),
           proxy: Ext.create(proxyOrig.$className, Ext.apply({}, proxyOrig.getInitialConfig()))
         });
-        const pc = clone.getProxy();
+        const pc = c.getProxy();
         try { if (proxyOrig.getUrl && pc.setUrl) pc.setUrl(proxyOrig.getUrl()); } catch (e) {}
         try { if (proxyOrig.getExtraParams && pc.setExtraParams) pc.setExtraParams(Ext.apply({}, proxyOrig.getExtraParams())); } catch (e) {}
-        try { clone.getSorters().add(store.getSorters().getRange()); } catch (e) {}
+        try { c.getSorters().add(store.getSorters().getRange()); } catch (e) {}
+        return c;
+      }
 
-        // monta o filtro "Data da Saída = hoje" SÓ no clone (não toca no store real)
-        let aplicouFiltro = false;
-        const novos = [];
-        try {
-          const fs = store.getFilters ? store.getFilters().getRange() : [];
-          fs.forEach(function (f) {
-            const prop = f.getProperty ? f.getProperty() : f.property;
-            const op   = f.getOperator ? f.getOperator() : f.operator;
-            let v = f.getValue ? f.getValue() : f.value;
-            const ehData = (v instanceof Date) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(String(v == null ? "" : v).trim());
-            if (ehData) { v = (v instanceof Date) ? new Date() : hoje; aplicouFiltro = true; }
-            novos.push(new Ext.util.Filter({ property: prop, operator: op, value: v }));
-          });
-        } catch (e) { console.warn("[IDS-cont] (bg) copiar filtros falhou:", e); }
-
-        // se o store real não tinha filtro de data, cria um pela coluna "Data da Saída"
-        if (!aplicouFiltro && diData) {
-          novos.push(new Ext.util.Filter({ property: diData, operator: "eq", value: hoje }));
-          aplicouFiltro = true;
-          console.log("[IDS-cont] (bg) filtro de data criado pela coluna:", diData, "=", hoje);
-        }
-        if (novos.length) { try { clone.getFilters().add(novos); } catch (e) {} }
-        console.log("[IDS-cont] (bg) filtro de data aplicado?", aplicouFiltro, "| di paciente:", di, "| di data:", diData);
-        if (!aplicouFiltro) { try { clone.destroy(); } catch (e) {} return cb(new Error("sem filtro de data p/ segundo plano")); }
-      } catch (e) { return cb(e); }
-
+      // monta a lista de filtros a tentar (cada item é um array de Ext.util.Filter + um rótulo p/ log)
+      const candidatos = [];
+      // (a) copiar o filtro de data que já está no store real (melhor, formato exato do IDS)
       try {
+        const fs = store.getFilters ? store.getFilters().getRange() : [];
+        let temData = false;
+        const copia = fs.map(function (f) {
+          const prop = f.getProperty ? f.getProperty() : f.property;
+          const op   = f.getOperator ? f.getOperator() : f.operator;
+          let v = f.getValue ? f.getValue() : f.value;
+          const ehData = (v instanceof Date) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(String(v == null ? "" : v).trim());
+          if (ehData) { v = (v instanceof Date) ? new Date() : hoje; temData = true; }
+          return new Ext.util.Filter({ property: prop, operator: op, value: v });
+        });
+        if (temData) candidatos.push({ rotulo: "copia do store (data->hoje)", filtros: copia });
+      } catch (e) { console.warn("[IDS-cont] (bg) copiar filtros falhou:", e); }
+      // (b) construir pela coluna "Data da Saída", em vários formatos
+      if (diData) {
+        candidatos.push({ rotulo: "coluna eq dd/mm/aaaa", filtros: [new Ext.util.Filter({ property: diData, operator: "eq", value: hoje })] });
+        candidatos.push({ rotulo: "coluna eq aaaa-mm-dd", filtros: [new Ext.util.Filter({ property: diData, operator: "eq", value: iso })] });
+        candidatos.push({ rotulo: "coluna eq Date",        filtros: [new Ext.util.Filter({ property: diData, operator: "eq", value: d })] });
+        candidatos.push({ rotulo: "coluna sem-op dd/mm/aaaa", filtros: [new Ext.util.Filter({ property: diData, value: hoje })] });
+        candidatos.push({ rotulo: "coluna sem-op aaaa-mm-dd", filtros: [new Ext.util.Filter({ property: diData, value: iso })] });
+      }
+      console.log("[IDS-cont] (bg) di paciente:", di, "| di data:", diData, "| tentativas:", candidatos.length);
+      if (!candidatos.length) return cb(new Error("sem como filtrar em segundo plano"));
+
+      tentar(0, null);
+      function tentar(i, ultimoRes) {
+        if (i >= candidatos.length) {
+          // nenhum retornou registros: devolve o último (provavelmente 0) p/ a UI, mas sem erro
+          return cb(null, ultimoRes || { total: 0, linhas: 0, comPaciente: 0, distintos: 0, di: di });
+        }
+        const clone = criarClone();
+        try { clone.getFilters().add(candidatos[i].filtros); } catch (e) {}
+        let acabou = false;
         clone.load({
           start: 0, limit: 100000, params: { start: 0, limit: 100000 },
           callback: function (records, op, success) {
-            if (!success) { try { clone.destroy(); } catch (e) {} return cb(new Error("falha ao carregar (segundo plano)")); }
-            const regs = (records && records.length) ? records : (function () { try { return clone.getRange(); } catch (e) { return []; } })();
-            const res = ctContarRegistros(regs, di, regs.length);
+            if (acabou) return; acabou = true;
+            const n = (records && records.length) || 0;
+            console.log("[IDS-cont] (bg) tentativa", i, "[" + candidatos[i].rotulo + "] -> registros:", n, success ? "" : "(falhou)");
+            if (success && n > 0) {
+              const res = ctContarRegistros(records, di, records.length);
+              try { clone.destroy(); } catch (e) {}
+              return cb(null, res);
+            }
+            const resVazio = success ? { total: 0, linhas: 0, comPaciente: 0, distintos: 0, di: di } : ultimoRes;
             try { clone.destroy(); } catch (e) {}
-            cb(null, res);
+            tentar(i + 1, resVazio);
           }
         });
-      } catch (e) { cb(e); }
+      }
     }
 
     // acha o campo "Filtro:" da barra de pesquisa (onde se digita a data)
