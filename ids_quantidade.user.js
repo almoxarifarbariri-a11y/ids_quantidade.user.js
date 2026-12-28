@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.8.3
-// @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência. Tabelas lidas do tabelas.json no GitHub.
+// @version      1.9.0
+// @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
 // @updateURL    https://raw.githubusercontent.com/almoxarifarbariri-a11y/ids_quantidade.user.js/main/ids_quantidade.user.js
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.8.1 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.0 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1084,5 +1084,192 @@
       console.warn("[IDS-tel] pdf-lib não carregou — telefone desativado (o resto do script segue normal)");
     }
   } catch (e) { console.warn("[IDS-tel] bloco do telefone falhou (o resto segue normal):", e); }
+
+  // ===================================================================================
+  // ===== CONTADOR DE ATENDIMENTOS (bloco ISOLADO — não toca em bip/soma/calc/histórico) =====
+  // Botão que aparece SÓ na tela "Saídas de Insumos" e conta quantas linhas têm paciente
+  // (ignora as linhas sem "Nome do Usuário", ex.: movimentos do almoxarifado), em TODAS as
+  // páginas de uma vez — sem precisar virar página. Tudo protegido em try/catch: se algo
+  // falhar, o botão só avisa e o resto do script continua 100%.
+  try {
+    const CT_RE_USUARIO = /Nome do Usu.rio/i;   // coluna do paciente
+    const CT_RE_DATA     = /Data da Sa.da/i;     // confirma que é a grade certa
+
+    // acha a grade de resultados de "Saídas de Insumos" (a que tem as colunas acima)
+    function ctAcharGrid() {
+      if (!window.Ext || !Ext.ComponentQuery) return null;
+      let grids;
+      try { grids = Ext.ComponentQuery.query("gridpanel"); } catch (e) { return null; }
+      let visivel = null, qualquer = null;
+      for (const g of grids) {
+        let cols = [];
+        try { cols = g.getColumns ? g.getColumns() : []; } catch (e) { continue; }
+        const temUsuario = cols.some(c => CT_RE_USUARIO.test(c.text || ""));
+        const temData    = cols.some(c => CT_RE_DATA.test(c.text || ""));
+        if (!temUsuario || !temData) continue;
+        qualquer = qualquer || g;
+        let vis = false;
+        try { vis = g.isVisible ? g.isVisible(true) : false; } catch (e) {}
+        if (vis && !visivel) visivel = g;
+      }
+      return visivel || qualquer;
+    }
+
+    function ctDataIndex(grid, regex) {
+      let cols = [];
+      try { cols = grid.getColumns ? grid.getColumns() : []; } catch (e) {}
+      const c = cols.find(c => regex.test(c.text || ""));
+      return c ? c.dataIndex : null;
+    }
+
+    // conta uma lista de registros: total, quantas têm paciente e quantos pacientes distintos
+    function ctContarRegistros(records, di, totalInformado) {
+      let com = 0; const nomes = {};
+      records.forEach(function (r) {
+        let v = null;
+        try { v = di ? r.get(di) : null; } catch (e) {}
+        const s = (v == null ? "" : String(v)).trim();
+        if (s) { com++; nomes[s.toUpperCase()] = 1; }
+      });
+      return {
+        total: totalInformado || records.length,
+        linhas: records.length,
+        comPaciente: com,
+        distintos: Object.keys(nomes).length,
+        di: di
+      };
+    }
+
+    // obtém TODOS os registros (todas as páginas) e devolve a contagem via callback(err, res)
+    function ctContarTudo(grid, cb) {
+      let store;
+      try { store = grid.getStore(); } catch (e) { return cb(new Error("sem store")); }
+      if (!store) return cb(new Error("sem store"));
+      const di = ctDataIndex(grid, CT_RE_USUARIO);
+      let total = 0;
+      try { total = store.getTotalCount ? store.getTotalCount() : store.getCount(); } catch (e) {}
+      let carregados = 0;
+      try { carregados = store.getCount(); } catch (e) {}
+      console.log("[IDS-cont] grade achada | total informado:", total, "| carregados no store:", carregados, "| coluna paciente:", di);
+
+      // CASO 1: o store já tem tudo (paginação em memória) -> conta direto
+      if (total > 0 && carregados >= total) {
+        let regs = [];
+        try { regs = store.getRange(); } catch (e) {}
+        return cb(null, ctContarRegistros(regs, di, total));
+      }
+
+      // CASO 2: paginação no servidor -> carrega tudo num store CLONE (não mexe no grid visível)
+      try {
+        const proxyOrig = store.getProxy();
+        const clone = Ext.create("Ext.data.Store", {
+          model: store.getModel(),
+          proxy: Ext.create(proxyOrig.$className, Ext.apply({}, proxyOrig.getInitialConfig()))
+        });
+        const pc = clone.getProxy();
+        try { if (proxyOrig.getUrl && pc.setUrl) pc.setUrl(proxyOrig.getUrl()); } catch (e) {}
+        try { if (proxyOrig.getExtraParams && pc.setExtraParams) pc.setExtraParams(Ext.apply({}, proxyOrig.getExtraParams())); } catch (e) {}
+        try { clone.getSorters().add(store.getSorters().getRange()); } catch (e) {}
+        try { clone.getFilters().add(store.getFilters().getRange()); } catch (e) {}
+        const limite = total > 0 ? total : 100000;
+        console.log("[IDS-cont] store paginado no servidor: carregando todas as páginas num clone (limite", limite + ")");
+        clone.load({
+          start: 0,
+          limit: limite,
+          params: { start: 0, limit: limite },
+          callback: function (records, op, success) {
+            if (!success) {
+              console.warn("[IDS-cont] falha ao carregar todas as páginas pelo clone");
+              try { clone.destroy(); } catch (e) {}
+              return cb(new Error("não consegui carregar todas as páginas"));
+            }
+            const regs = (records && records.length) ? records : (function () { try { return clone.getRange(); } catch (e) { return []; } })();
+            const res = ctContarRegistros(regs, di, regs.length);
+            try { clone.destroy(); } catch (e) {}
+            cb(null, res);
+          }
+        });
+      } catch (e) {
+        cb(e);
+      }
+    }
+
+    // ---- interface: botão + caixinha de resultado ----
+    const ctBtn = document.createElement("button");
+    ctBtn.type = "button";
+    ctBtn.textContent = "Contar atendimentos";
+    ctBtn.style.cssText = "position:fixed;bottom:34px;right:14px;z-index:2147483000;display:none;" +
+      "padding:8px 14px;border:0;border-radius:8px;background:#2e7d32;color:#fff;" +
+      "font:bold 13px Arial;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.4)";
+    document.body.appendChild(ctBtn);
+
+    const ctCaixa = document.createElement("div");
+    ctCaixa.style.cssText = "position:fixed;bottom:74px;right:14px;z-index:2147483000;display:none;" +
+      "padding:10px 14px;border-radius:8px;background:#1f2937;color:#fff;font:14px Arial;" +
+      "box-shadow:0 2px 10px rgba(0,0,0,.5);min-width:200px;max-width:280px;line-height:1.5";
+    document.body.appendChild(ctCaixa);
+
+    function ctMostrarCaixa(html) {
+      ctCaixa.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:4px">' +
+          '<b>Atendimentos</b>' +
+          '<span style="cursor:pointer;font-weight:bold;opacity:.7" data-ct-fechar="1">&times;</span>' +
+        '</div>' + html;
+      ctCaixa.style.display = "block";
+      const x = ctCaixa.querySelector('[data-ct-fechar="1"]');
+      if (x) x.onclick = function () { ctCaixa.style.display = "none"; };
+    }
+
+    let ctOcupado = false;
+    ctBtn.addEventListener("click", function () {
+      if (ctOcupado) return;
+      const grid = ctAcharGrid();
+      if (!grid) { ctMostrarCaixa('<span style="color:#ffcf99">Abra a tela de Saídas de Insumos e faça a pesquisa primeiro.</span>'); return; }
+      ctOcupado = true;
+      ctBtn.textContent = "Contando...";
+      ctBtn.style.background = "#555";
+      ctContarTudo(grid, function (err, res) {
+        ctOcupado = false;
+        ctBtn.textContent = "Contar atendimentos";
+        ctBtn.style.background = "#2e7d32";
+        if (err) {
+          console.warn("[IDS-cont] erro ao contar:", err && err.message ? err.message : err);
+          ctMostrarCaixa('<span style="color:#ff9b9b">Não consegui ler a lista.</span><br>' +
+            '<span style="font-size:12px;opacity:.85">Tente de novo após a lista carregar. (detalhe no console: F12)</span>');
+          return;
+        }
+        console.log("[IDS-cont] resultado:", res);
+        const faltaColuna = !res.di;
+        const linhasInfo = (res.total && res.total !== res.linhas)
+          ? (res.linhas + " de " + res.total)
+          : res.linhas;
+        if (faltaColuna) {
+          ctMostrarCaixa('<div style="font-size:26px;font-weight:bold;margin:2px 0">' + res.linhas + '</div>' +
+            '<span style="font-size:12px;opacity:.85">linhas no total — não achei a coluna "Nome do Usuário" para separar os sem paciente.</span>');
+          return;
+        }
+        ctMostrarCaixa(
+          '<div style="font-size:30px;font-weight:bold;margin:2px 0;color:#7ee787">' + res.comPaciente + '</div>' +
+          '<div style="font-size:12px;opacity:.9">atendimentos (linhas com paciente)</div>' +
+          '<div style="font-size:12px;opacity:.75;margin-top:6px">Total de linhas: ' + linhasInfo + '<br>' +
+          'Sem paciente (almoxarifado etc.): ' + (res.linhas - res.comPaciente) + '<br>' +
+          'Pacientes distintos: ' + res.distintos + '</div>'
+        );
+      });
+    });
+
+    // mostra o botão só quando a grade de Saídas está na tela; esconde no resto (ex.: tela de bip)
+    setInterval(function () {
+      try {
+        const temGrade = !!ctAcharGrid();
+        ctBtn.style.display = temGrade ? "block" : "none";
+        if (!temGrade) ctCaixa.style.display = "none";
+        if (document.body && !ctBtn.isConnected) document.body.appendChild(ctBtn);
+        if (document.body && !ctCaixa.isConnected) document.body.appendChild(ctCaixa);
+      } catch (e) { /* ignora */ }
+    }, 1000);
+
+    console.log("[IDS-cont] contador de atendimentos ativo");
+  } catch (e) { console.warn("[IDS-cont] bloco do contador falhou (o resto segue normal):", e); }
 
 })();
