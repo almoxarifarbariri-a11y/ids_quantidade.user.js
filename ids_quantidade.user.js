@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      1.9.3
+// @version      1.9.4
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.0 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.1 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1288,14 +1288,29 @@
         return true;
       } catch (e) { return false; }
     }
-    // garante Campos = "Data da Saída" e operador = "Igual". Devolve true se achou o combo de Campos.
+    // garante Campos = "Data da Saída". Devolve true se achou o combo de Campos.
     function ctPrepararCamposData() {
       const combos = ctCombosPesquisa();
+      console.log("[IDS-cont] combos encontrados:", combos.length);
       const campos = ctComboComOpcao(combos, /Data da Sa.da/i);
-      const oper   = ctComboComOpcao(combos, /^\s*Igual\s*$/i);
-      if (campos) { ctSetCombo(campos, /^\s*Data da Sa.da\s*$/i); console.log("[IDS-cont] Campos ajustado para Data da Saída"); }
-      if (oper)   { ctSetCombo(oper, /^\s*Igual\s*$/i); }
+      console.log("[IDS-cont] combo Campos achado:", !!campos,
+                  campos ? ("| valor atual: " + (campos.getValue ? campos.getValue() : "?")) : "");
+      if (campos) {
+        const ok = ctSetCombo(campos, /^\s*Data da Sa.da\s*$/i);
+        console.log("[IDS-cont] Campos -> Data da Saída:", ok, "| valor agora:", campos.getValue ? campos.getValue() : "?");
+      }
       return !!campos;
+    }
+
+    // depois de mudar o Campos (que pode recriar operador/Filtro): garante operador = Igual, escreve hoje e pesquisa
+    function ctFinalizarPesquisaData(hoje) {
+      try {
+        const combos = ctCombosPesquisa();
+        const oper = ctComboComOpcao(combos, /^\s*Igual\s*$/i);
+        if (oper) { ctSetCombo(oper, /^\s*Igual\s*$/i); console.log("[IDS-cont] operador ajustado para Igual"); }
+        else console.log("[IDS-cont] combo de operador (Igual) não encontrado");
+      } catch (e) { console.warn("[IDS-cont] ajuste do operador falhou:", e); }
+      ctPreencherFiltroEPesquisar(hoje);
     }
 
     // escreve a data (hoje) no campo "Filtro:"
@@ -1332,8 +1347,8 @@
       // CAMINHO PRINCIPAL: ajusta Campos -> Data da Saída e operador -> Igual, escreve hoje no Filtro e pesquisa.
       try {
         if (ctPrepararCamposData()) {
-          // mudar o Campos pode recriar o Filtro como campo de data: espera um tico e então preenche/pesquisa
-          setTimeout(function () { try { ctPreencherFiltroEPesquisar(hoje); } catch (e) { console.warn("[IDS-cont] erro ao pesquisar:", e); } }, 300);
+          // mudar o Campos pode recriar o operador/Filtro: espera um tico e então ajusta Igual, preenche e pesquisa
+          setTimeout(function () { try { ctFinalizarPesquisaData(hoje); } catch (e) { console.warn("[IDS-cont] erro ao pesquisar:", e); } }, 350);
           return true;
         }
       } catch (e) { console.warn("[IDS-cont] caminho principal (ajustar Campos) falhou:", e); }
