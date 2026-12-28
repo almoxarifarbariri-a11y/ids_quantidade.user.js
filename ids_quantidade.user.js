@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.5
+// @version      2.6
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.11 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.12 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1520,54 +1520,29 @@
           contou = true;
           ctContarTudo(grid, function (err, res) {
             cb(err, res);
-            // DIAGNÓSTICO (uma vez): mostra como a seleção/lista estão, p/ entender o que carrega a Manutenção
-            try {
-              const smD = grid.getSelectionModel ? grid.getSelectionModel() : null;
-              const selAntes = smD && smD.getSelection ? smD.getSelection().length : "?";
-              const st = grid.getStore ? grid.getStore() : null;
-              const diU = ctDataIndex(grid, CT_RE_USUARIO);
-              const r0 = st && st.getAt ? st.getAt(0) : null;
-              console.log("[IDS-cont] DIAG selModel:", smD && smD.$className, "| deselectAll?", !!(smD && smD.deselectAll),
-                          "| selecionados:", selAntes, "| store getAt(0):", (r0 && diU ? r0.get(diU) : "(vazio)"));
-              // formato EXATO do filtro que a pesquisa da tela usou (p/ reproduzir no segundo plano)
-              const fs = st && st.getFilters ? st.getFilters().getRange() : [];
-              console.log("[IDS-cont] DIAG filtros do store:", fs.map(function (f) {
-                const v = f.getValue ? f.getValue() : f.value;
-                return { prop: f.getProperty ? f.getProperty() : f.property,
-                         op: f.getOperator ? f.getOperator() : f.operator,
-                         val: v, tipo: (v instanceof Date ? "Date" : typeof v) };
-              }));
-              const px = st && st.getProxy ? st.getProxy() : null;
-              let epStr = "?";
-              try { epStr = JSON.stringify(px && px.getExtraParams ? px.getExtraParams() : {}); } catch (e) { epStr = "(não serializou)"; }
-              console.log("[IDS-cont] DIAG proxy url:", px && px.getUrl ? px.getUrl() : "?",
-                          "| filterParam:", px && px.getFilterParam ? px.getFilterParam() : "?");
-              console.log("[IDS-cont] DIAG extraParams:", epStr);
-            } catch (e) { console.warn("[IDS-cont] DIAG falhou:", e); }
-
-            // limpa qualquer seleção e mantém você na aba Pesquisa; depois libera a seleção normal
-            function limpar() {
+            // ESVAZIA a lista da tela depois de contar: assim a Manutenção não tem a 1ª linha
+            // para carregar e fica limpa. Também limpa a seleção e mantém você na aba Pesquisa.
+            function limparTudo() {
               try {
                 if (sm) {
                   if (sm.deselectAll) sm.deselectAll();
                   if (sm.clearSelections) sm.clearSelections();
-                  if (sm.setSelection) sm.setSelection([]);
+                }
+              } catch (e) {}
+              try {
+                const st = grid.getStore ? grid.getStore() : null;
+                if (st) {
+                  if (st.removeAll) st.removeAll();
+                  else if (st.loadData) st.loadData([]);
                 }
                 const v = grid.getView ? grid.getView() : null;
-                if (v && v.getSelectionModel && v.getSelectionModel().deselectAll) v.getSelectionModel().deselectAll();
+                if (v && v.refresh) v.refresh();
               } catch (e) {}
               ctAtivarAbaPesquisa();
             }
-            limpar();
-            setTimeout(limpar, 500);
-            setTimeout(function () {
-              limpar();
-              try {
-                const smD = grid.getSelectionModel ? grid.getSelectionModel() : null;
-                console.log("[IDS-cont] DIAG após limpar, selecionados:", smD && smD.getSelection ? smD.getSelection().length : "?");
-              } catch (e) {}
-              liberarSelecao();
-            }, 1300);
+            limparTudo();
+            setTimeout(limparTudo, 500);
+            setTimeout(function () { limparTudo(); liberarSelecao(); }, 1300);
           });
         }
 
