@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.8
+// @version      2.9
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.14 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.15 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1352,33 +1352,32 @@
       return true;
     }
 
-    // remove os "chips" de filtro já aplicados (ex.: "Nome do Operador começa com glauco"),
-    // pra contagem não ficar presa a um filtro que você deixou. Devolve quantos tentou remover.
+    // remove os filtros já aplicados (os "chips" são Select2), pra contar o TOTAL do dia
+    // mesmo que você tenha deixado um filtro seu (ex.: "Nome do Operador começa com glauco").
+    const CT_RE_FILTRO = /(igual [àa]|come[çc]a com|cont[ée]m|diferente de|maior que|menor que|termina com|est[áa] entre|é um de)/i;
     function ctLimparFiltros() {
-      const RE_CHIP = /(igual [àa]|come[çc]a com|cont[ée]m|diferente de|maior que|menor que|termina com|est[áa] entre|é um de)/i;
-      let chips = [...document.querySelectorAll("div,span,li,td,button,a")].filter(function (el) {
-        if (!el.offsetParent) return false;
-        const t = (el.textContent || "").replace(/\s+/g, " ").trim();
-        if (!RE_CHIP.test(t) || t.length > 90) return false;
-        return el.querySelectorAll("*").length <= 5;   // chip é "folha-ish"
-      });
-      // mantém o elemento mais interno por texto (evita pegar o container e o chip juntos)
-      const porTexto = {};
-      chips.forEach(function (el) {
-        const t = (el.textContent || "").replace(/\s+/g, " ").trim();
-        if (!porTexto[t] || el.querySelectorAll("*").length < porTexto[t].querySelectorAll("*").length) porTexto[t] = el;
-      });
-      const lista = Object.keys(porTexto).map(function (k) { return porTexto[k]; });
-      if (lista.length) {
-        try { console.log("[IDS-cont] removendo filtros existentes:", Object.keys(porTexto)); } catch (e) {}
-        try { console.log("[IDS-cont] chip HTML (p/ ajuste):", lista[0].outerHTML.slice(0, 400)); } catch (e) {}
-      }
+      const $ = window.jQuery || window.$;
       let n = 0;
-      lista.forEach(function (chip) {
-        const fechar = chip.querySelector('[class*="close"],[class*="remove"],[class*="times"],[class*="cancel"],[class*="delete"],.x-tool-close,.fa-times,.fa-close,.fa-remove,.fa-trash,img');
-        const alvo = fechar || chip;
-        try { ["mousedown", "mouseup", "click"].forEach(function (tp) { alvo.dispatchEvent(new MouseEvent(tp, { bubbles: true, cancelable: true })); }); n++; } catch (e) {}
-      });
+      // 1) acha o <select> do Select2 que guarda os filtros aplicados e limpa tudo de uma vez
+      try {
+        [...document.querySelectorAll("select")].forEach(function (s) {
+          const temFiltro = [...s.options].some(function (o) { return CT_RE_FILTRO.test((o.textContent || "") + " " + (o.value || "")); });
+          if (!temFiltro) return;
+          const selecionadas = [...s.options].filter(function (o) { return o.selected; });
+          if (!selecionadas.length) return;
+          if ($) { $(s).val(null).trigger("change"); }
+          else { selecionadas.forEach(function (o) { o.selected = false; }); s.dispatchEvent(new Event("change", { bubbles: true })); }
+          n += selecionadas.length;
+        });
+      } catch (e) { console.warn("[IDS-cont] limpar filtros (select) falhou:", e); }
+      // 2) reforço: clica no "×" de cada chip que ainda restar (Select2)
+      try {
+        document.querySelectorAll(".select2-selection__choice__remove").forEach(function (x) {
+          if ($) { try { $(x).trigger("mousedown"); $(x).trigger("click"); } catch (e) {} }
+          try { ["mousedown", "mouseup", "click"].forEach(function (tp) { x.dispatchEvent(new MouseEvent(tp, { bubbles: true, cancelable: true, button: 0 })); }); } catch (e) {}
+          n++;
+        });
+      } catch (e) {}
       return n;
     }
 
