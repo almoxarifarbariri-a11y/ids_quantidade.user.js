@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.9.1
+// @version      2.9.2
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.16 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.17 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1391,12 +1391,13 @@
       return false;
     }
 
-    // pesquisa HOJE (Data da Saída), espera a lista carregar e então conta
-    function ctPesquisarHojeEContar(grid, cb) {
-      ctAtivarAbaPesquisa();   // garante que estamos na aba Pesquisa antes de pesquisar
+    // pesquisa HOJE (Data da Saída), espera a lista carregar e então conta.
+    // pularDisparo = true -> NÃO dispara pesquisa (você já clicou na lupa): só espera carregar e conta.
+    function ctPesquisarHojeEContar(grid, cb, pularDisparo) {
+      if (!pularDisparo) ctAtivarAbaPesquisa();   // garante que estamos na aba Pesquisa antes de pesquisar
 
       setTimeout(function () {
-        ctDispararPesquisaHoje(grid);
+        if (!pularDisparo) ctDispararPesquisaHoje(grid);
 
         let store = null;
         try { store = grid.getStore(); } catch (e) {}
@@ -1407,7 +1408,7 @@
           contou = true;
           ctContarTudo(grid, function (err, res) {
             cb(err, res);
-            ctAtivarAbaPesquisa();   // mantém você na aba Pesquisa (não na Manutenção)
+            if (!pularDisparo) ctAtivarAbaPesquisa();   // mantém você na aba Pesquisa (não na Manutenção)
           });
         }
 
@@ -1464,38 +1465,70 @@
     }
 
     let ctOcupado = false;
-    ctBtn.addEventListener("click", function () {
+
+    // exibe o resultado na caixinha e devolve o botão ao normal
+    function ctExibir(err, res) {
+      ctOcupado = false;
+      ctBtn.textContent = "Atendimentos de hoje";
+      ctBtn.style.background = "#2e7d32";
+      if (err) {
+        console.warn("[IDS-cont] erro ao contar:", err && err.message ? err.message : err);
+        ctMostrarCaixa('<span style="color:#ff9b9b">Não consegui ler a lista.</span><br>' +
+          '<span style="font-size:12px;opacity:.85">Tente de novo. (detalhe no console: F12)</span>');
+        return;
+      }
+      if (!res.di) {
+        ctMostrarCaixa('<div style="font-size:30px;font-weight:bold;margin:2px 0">' + res.linhas + '</div>' +
+          '<span style="font-size:12px;opacity:.85">linhas (não achei a coluna "Nome do Usuário")</span>');
+        return;
+      }
+      ctMostrarCaixa(
+        '<div style="font-size:34px;font-weight:bold;margin:2px 0;color:#7ee787">' + res.comPaciente + '</div>' +
+        '<div style="font-size:12px;opacity:.9">atendimentos</div>'
+      );
+    }
+
+    // inicia a contagem. pularDisparo = true quando a pesquisa já foi disparada (clique na lupa).
+    function ctIniciarContagem(grid, pularDisparo) {
       if (ctOcupado) return;
-      const grid = ctAcharGrid();
-      if (!grid) { ctMostrarCaixa('<span style="color:#ffcf99">Abra a tela de Saídas de Insumos primeiro.</span>'); return; }
       ctOcupado = true;
       ctBtn.textContent = "Contando...";
       ctBtn.style.background = "#555";
+      ctPesquisarHojeEContar(grid, ctExibir, pularDisparo);
+    }
 
-      function mostrar(err, res) {
-        ctOcupado = false;
-        ctBtn.textContent = "Atendimentos de hoje";
-        ctBtn.style.background = "#2e7d32";
-        if (err) {
-          console.warn("[IDS-cont] erro ao contar:", err && err.message ? err.message : err);
-          ctMostrarCaixa('<span style="color:#ff9b9b">Não consegui ler a lista.</span><br>' +
-            '<span style="font-size:12px;opacity:.85">Tente de novo. (detalhe no console: F12)</span>');
-          return;
-        }
-        if (!res.di) {
-          ctMostrarCaixa('<div style="font-size:30px;font-weight:bold;margin:2px 0">' + res.linhas + '</div>' +
-            '<span style="font-size:12px;opacity:.85">linhas (não achei a coluna "Nome do Usuário")</span>');
-          return;
-        }
-        ctMostrarCaixa(
-          '<div style="font-size:34px;font-weight:bold;margin:2px 0;color:#7ee787">' + res.comPaciente + '</div>' +
-          '<div style="font-size:12px;opacity:.9">atendimentos</div>'
-        );
-      }
-
-      // pesquisa na tela (enche a data, mostra a lista) e conta
-      ctPesquisarHojeEContar(grid, mostrar);
+    // clique no botão: pesquisa hoje (enche a data) e conta
+    ctBtn.addEventListener("click", function () {
+      const grid = ctAcharGrid();
+      if (!grid) { ctMostrarCaixa('<span style="color:#ffcf99">Abra a tela de Saídas de Insumos primeiro.</span>'); return; }
+      ctIniciarContagem(grid, false);
     });
+
+    // é a LUPA de pesquisa da barra de filtro? (não as luparzinhas dos campos da Manutenção)
+    function ctEhLupaPesquisa(btnEl) {
+      if (!btnEl) return false;
+      let temIconeBusca = /search/i.test(btnEl.className || "");
+      if (!temIconeBusca && btnEl.querySelector) {
+        const ic = btnEl.querySelector("[class*='search']");
+        if (ic) temIconeBusca = true;
+      }
+      if (!temIconeBusca) return false;
+      return !!ctCampoFiltro();   // só vale na aba Pesquisa (onde existe o campo "Filtro:")
+    }
+
+    // AUTO: quando VOCÊ clica na lupa de pesquisa, o script conta sozinho (respeitando seu filtro)
+    document.addEventListener("click", function (e) {
+      try {
+        if (ctOcupado) return;
+        if (ctTelaSaidasAtiva() !== true) return;
+        const grid = ctAcharGrid();
+        if (!grid) return;
+        const btnEl = e.target.closest ? e.target.closest(".x-btn, button, a") : null;
+        if (!ctEhLupaPesquisa(btnEl)) return;
+        // você já disparou a pesquisa pela lupa: só espera carregar e conta (não dispara outra)
+        ctIniciarContagem(grid, true);
+      } catch (e2) { /* ignora */ }
+    }, true);
 
     // mostra o botão só quando a grade de Saídas está na tela; esconde no resto (ex.: tela de bip)
     function ctDeveMostrar() {
