@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.9.3
+// @version      2.9.4
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.18 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.19 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1008,6 +1008,8 @@
         const idade = agora - Number(a.dataset.idsVisto);
         // tira os antigos quando empilham (mantém só o mais novo) e qualquer um após a vida curta
         if ((caixas.length > 1 && a !== maisNovo) || idade >= AVISO_VIDA_MS) {
+          // SEGURANÇA: nunca remover algo que contenha formulário/janela/botões (só notificação)
+          try { if (a.querySelector && a.querySelector('input,textarea,select,.x-form-field,.x-window,.x-btn')) return; } catch (e) {}
           try { a.remove(); } catch (e) { /* ignora */ }
         }
       });
@@ -1512,29 +1514,48 @@
       ctPesquisarHojeEContar(grid, ctExibir, pularDisparo);
     }
 
+    // há um item aberto na tela (janela com o campo "Quantidade:", onde fica o "Gravar e Incluir")?
+    // Se sim, o contador NÃO age, pra nunca interferir no lançamento.
+    function ctItemAberto() {
+      try { return !!campoPorRotulo(RE_QTD); } catch (e) { return false; }
+    }
+
     // clique no botão: pesquisa hoje (enche a data) e conta
     ctBtn.addEventListener("click", function () {
       const grid = ctAcharGrid();
       if (!grid) { ctMostrarCaixa('<span style="color:#ffcf99">Abra a tela de Saídas de Insumos primeiro.</span>'); return; }
+      if (ctItemAberto()) { ctMostrarCaixa('<span style="color:#c0392b">Feche o item aberto antes de contar.</span>'); return; }
       ctIniciarContagem(grid, false);
     });
 
-    // é a LUPA de pesquisa da barra de filtro? (não as luparzinhas dos campos da Manutenção)
+    // é a LUPA real da barra de pesquisa? (confirma via Ext que está na MESMA barra do campo "Filtro:",
+    // nunca as luparzinhas dos campos do formulário/Manutenção/item)
     function ctEhLupaPesquisa(btnEl) {
       if (!btnEl) return false;
       let temIconeBusca = /search/i.test(btnEl.className || "");
-      if (!temIconeBusca && btnEl.querySelector) {
-        const ic = btnEl.querySelector("[class*='search']");
-        if (ic) temIconeBusca = true;
-      }
+      if (!temIconeBusca && btnEl.querySelector && btnEl.querySelector("[class*='search']")) temIconeBusca = true;
       if (!temIconeBusca) return false;
-      return !!ctCampoFiltro();   // só vale na aba Pesquisa (onde existe o campo "Filtro:")
+      const campo = ctCampoFiltro();
+      if (!campo) return false;   // só vale na aba Pesquisa (onde existe o campo "Filtro:")
+      try {
+        if (window.Ext) {
+          const cmpBtn = btnEl.id ? Ext.getCmp(btnEl.id) : null;
+          const cmpCampo = campo.dataset ? Ext.getCmp(campo.dataset.componentid) : null;
+          if (cmpBtn && cmpCampo && cmpBtn.up && cmpCampo.up) {
+            const tbBtn = cmpBtn.up("toolbar") || cmpBtn.up("container");
+            const tbCampo = cmpCampo.up("toolbar") || cmpCampo.up("container");
+            return !!(tbBtn && tbBtn === tbCampo);   // mesma barra = é a lupa de pesquisa
+          }
+        }
+      } catch (e) {}
+      return false;   // sem confirmar que é a barra de pesquisa, NÃO dispara
     }
 
     // AUTO: quando VOCÊ clica na lupa de pesquisa, o script conta sozinho (respeitando seu filtro)
     document.addEventListener("click", function (e) {
       try {
         if (ctOcupado) return;
+        if (ctItemAberto()) return;                    // nunca age com um item aberto
         if (ctTelaSaidasAtiva() !== true) return;
         const grid = ctAcharGrid();
         if (!grid) return;
