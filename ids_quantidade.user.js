@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.9
+// @version      2.9.1
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.15 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.16 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1352,47 +1352,16 @@
       return true;
     }
 
-    // remove os filtros já aplicados (os "chips" são Select2), pra contar o TOTAL do dia
-    // mesmo que você tenha deixado um filtro seu (ex.: "Nome do Operador começa com glauco").
-    const CT_RE_FILTRO = /(igual [àa]|come[çc]a com|cont[ée]m|diferente de|maior que|menor que|termina com|est[áa] entre|é um de)/i;
-    function ctLimparFiltros() {
-      const $ = window.jQuery || window.$;
-      let n = 0;
-      // 1) acha o <select> do Select2 que guarda os filtros aplicados e limpa tudo de uma vez
-      try {
-        [...document.querySelectorAll("select")].forEach(function (s) {
-          const temFiltro = [...s.options].some(function (o) { return CT_RE_FILTRO.test((o.textContent || "") + " " + (o.value || "")); });
-          if (!temFiltro) return;
-          const selecionadas = [...s.options].filter(function (o) { return o.selected; });
-          if (!selecionadas.length) return;
-          if ($) { $(s).val(null).trigger("change"); }
-          else { selecionadas.forEach(function (o) { o.selected = false; }); s.dispatchEvent(new Event("change", { bubbles: true })); }
-          n += selecionadas.length;
-        });
-      } catch (e) { console.warn("[IDS-cont] limpar filtros (select) falhou:", e); }
-      // 2) reforço: clica no "×" de cada chip que ainda restar (Select2)
-      try {
-        document.querySelectorAll(".select2-selection__choice__remove").forEach(function (x) {
-          if ($) { try { $(x).trigger("mousedown"); $(x).trigger("click"); } catch (e) {} }
-          try { ["mousedown", "mouseup", "click"].forEach(function (tp) { x.dispatchEvent(new MouseEvent(tp, { bubbles: true, cancelable: true, button: 0 })); }); } catch (e) {}
-          n++;
-        });
-      } catch (e) {}
-      return n;
-    }
-
     // dispara a pesquisa por DATA DA SAÍDA = hoje (ajustando o Campos se preciso). true se disparou algo.
+    // OBS: respeita os filtros que você já tiver na tela (ex.: Nome do Operador) -> conta por operador.
     function ctDispararPesquisaHoje(grid) {
       const hoje = dataHojeBR();   // data atual (reaproveitada do bip)
-
-      // tira filtros que você tenha deixado (ex.: Nome do Operador), pra contar o TOTAL de hoje
-      try { ctLimparFiltros(); } catch (e) { console.warn("[IDS-cont] limpar filtros falhou:", e); }
 
       // CAMINHO PRINCIPAL: ajusta Campos -> Data da Saída e operador -> Igual, escreve hoje no Filtro e pesquisa.
       try {
         if (ctPrepararCamposData()) {
-          // dá um tempo pros filtros sumirem e o Campos assentar, então ajusta Igual, preenche e pesquisa
-          setTimeout(function () { try { ctFinalizarPesquisaData(hoje); } catch (e) { console.warn("[IDS-cont] erro ao pesquisar:", e); } }, 500);
+          // mudar o Campos pode recriar o operador/Filtro: espera um tico e então ajusta Igual, preenche e pesquisa
+          setTimeout(function () { try { ctFinalizarPesquisaData(hoje); } catch (e) { console.warn("[IDS-cont] erro ao pesquisar:", e); } }, 350);
           return true;
         }
       } catch (e) { console.warn("[IDS-cont] caminho principal (ajustar Campos) falhou:", e); }
@@ -1442,15 +1411,29 @@
           });
         }
 
-        // espera até a lista parar de carregar E ter resultado (ou estourar o tempo)
+        // Espera a PESQUISA realmente recarregar antes de contar (evita o "clique 2x" após mexer no filtro):
+        // 1) vê a lista entrar em carregamento (a pesquisa que disparamos)
+        // 2) espera parar de carregar e ficar ESTÁVEL por um tempinho
+        // 3) só então conta
+        let viuCarregando = false;
+        let estavelDesde = 0;
         const iv = setInterval(function () {
           let carregando = false, total = 0;
           try { carregando = store && store.isLoading ? store.isLoading() : false; } catch (e) {}
           try { total = store ? (store.getTotalCount ? store.getTotalCount() : store.getCount()) : 0; } catch (e) {}
           const tempo = Date.now() - t0;
-          if (!carregando && total > 0) { clearInterval(iv); contarUmaVez(); return; }
-          if (tempo > 7000) { clearInterval(iv); contarUmaVez(); return; }
-        }, 300);
+
+          if (carregando) { viuCarregando = true; estavelDesde = 0; }
+          else if (!estavelDesde) { estavelDesde = Date.now(); }
+          const estavel = estavelDesde && (Date.now() - estavelDesde) >= 600;   // parado há 600ms
+
+          // caso normal: vimos a pesquisa carregar e agora está estável com resultado
+          if (viuCarregando && estavel && total >= 0 && tempo > 700) { clearInterval(iv); contarUmaVez(); return; }
+          // o load foi rápido demais p/ detectar: estável por um tempo e já passou do tempo mínimo
+          if (!viuCarregando && estavel && total > 0 && tempo > 2500) { clearInterval(iv); contarUmaVez(); return; }
+          // trava de segurança
+          if (tempo > 9000) { clearInterval(iv); contarUmaVez(); return; }
+        }, 150);
       }, 300);
     }
 
