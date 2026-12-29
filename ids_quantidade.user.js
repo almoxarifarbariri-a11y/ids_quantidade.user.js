@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.9.2
+// @version      2.9.3
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.17 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.18 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1439,26 +1439,41 @@
     }
 
     // ---- interface: botão + caixinha de resultado ----
+    // estilo no padrão do IDS (teal do tema, cantos retos, fonte do sistema)
+    const CT_TEAL = "#159e9e", CT_TEAL_ESC = "#0e7f7f";
+    const ctStyle = document.createElement("style");
+    ctStyle.textContent =
+      ".ids-cont-btn{position:fixed;bottom:34px;right:14px;z-index:2147483000;display:none;" +
+      "padding:7px 16px;border:1px solid " + CT_TEAL_ESC + ";border-radius:3px;background:" + CT_TEAL + ";" +
+      "color:#fff;font:600 13px 'Segoe UI',Tahoma,Arial,sans-serif;cursor:pointer;" +
+      "box-shadow:0 1px 3px rgba(0,0,0,.3)}" +
+      ".ids-cont-btn:hover{background:" + CT_TEAL_ESC + "}" +
+      ".ids-cont-btn.busy{background:#8a8a8a;border-color:#6f6f6f;cursor:default}" +
+      ".ids-cont-box{position:fixed;bottom:74px;right:14px;z-index:2147483000;display:none;" +
+      "background:#fff;border:1px solid #bdbdbd;border-radius:4px;color:#333;" +
+      "font:13px 'Segoe UI',Tahoma,Arial,sans-serif;min-width:200px;max-width:280px;" +
+      "box-shadow:0 3px 12px rgba(0,0,0,.25);overflow:hidden}" +
+      ".ids-cont-box-head{background:" + CT_TEAL + ";color:#fff;padding:6px 12px;font-weight:600;" +
+      "display:flex;justify-content:space-between;align-items:center}" +
+      ".ids-cont-box-head .x{cursor:pointer;opacity:.85;font-weight:700}" +
+      ".ids-cont-box-body{padding:12px 14px;text-align:center;line-height:1.4}";
+    (document.head || document.documentElement).appendChild(ctStyle);
+
     const ctBtn = document.createElement("button");
     ctBtn.type = "button";
+    ctBtn.className = "ids-cont-btn";
     ctBtn.textContent = "Atendimentos de hoje";
-    ctBtn.style.cssText = "position:fixed;bottom:34px;right:14px;z-index:2147483000;display:none;" +
-      "padding:8px 14px;border:0;border-radius:8px;background:#2e7d32;color:#fff;" +
-      "font:bold 13px Arial;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.4)";
     document.body.appendChild(ctBtn);
 
     const ctCaixa = document.createElement("div");
-    ctCaixa.style.cssText = "position:fixed;bottom:74px;right:14px;z-index:2147483000;display:none;" +
-      "padding:10px 14px;border-radius:8px;background:#1f2937;color:#fff;font:14px Arial;" +
-      "box-shadow:0 2px 10px rgba(0,0,0,.5);min-width:200px;max-width:280px;line-height:1.5";
+    ctCaixa.className = "ids-cont-box";
     document.body.appendChild(ctCaixa);
 
     function ctMostrarCaixa(html) {
       ctCaixa.innerHTML =
-        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:4px">' +
-          '<b>Atendimentos</b>' +
-          '<span style="cursor:pointer;font-weight:bold;opacity:.7" data-ct-fechar="1">&times;</span>' +
-        '</div>' + html;
+        '<div class="ids-cont-box-head"><span>Atendimentos</span>' +
+        '<span class="x" data-ct-fechar="1">&times;</span></div>' +
+        '<div class="ids-cont-box-body">' + html + '</div>';
       ctCaixa.style.display = "block";
       const x = ctCaixa.querySelector('[data-ct-fechar="1"]');
       if (x) x.onclick = function () { ctCaixa.style.display = "none"; };
@@ -1470,21 +1485,21 @@
     function ctExibir(err, res) {
       ctOcupado = false;
       ctBtn.textContent = "Atendimentos de hoje";
-      ctBtn.style.background = "#2e7d32";
+      ctBtn.classList.remove("busy");
       if (err) {
         console.warn("[IDS-cont] erro ao contar:", err && err.message ? err.message : err);
-        ctMostrarCaixa('<span style="color:#ff9b9b">Não consegui ler a lista.</span><br>' +
-          '<span style="font-size:12px;opacity:.85">Tente de novo. (detalhe no console: F12)</span>');
+        ctMostrarCaixa('<span style="color:#c0392b">Não consegui ler a lista.</span><br>' +
+          '<span style="font-size:12px;color:#777">Tente de novo. (detalhe no console: F12)</span>');
         return;
       }
       if (!res.di) {
-        ctMostrarCaixa('<div style="font-size:30px;font-weight:bold;margin:2px 0">' + res.linhas + '</div>' +
-          '<span style="font-size:12px;opacity:.85">linhas (não achei a coluna "Nome do Usuário")</span>');
+        ctMostrarCaixa('<div style="font-size:30px;font-weight:700;color:' + CT_TEAL_ESC + '">' + res.linhas + '</div>' +
+          '<span style="font-size:12px;color:#777">linhas (não achei a coluna "Nome do Usuário")</span>');
         return;
       }
       ctMostrarCaixa(
-        '<div style="font-size:34px;font-weight:bold;margin:2px 0;color:#7ee787">' + res.comPaciente + '</div>' +
-        '<div style="font-size:12px;opacity:.9">atendimentos</div>'
+        '<div style="font-size:34px;font-weight:700;color:' + CT_TEAL_ESC + ';line-height:1.1">' + res.comPaciente + '</div>' +
+        '<div style="font-size:12px;color:#666;margin-top:2px">atendimentos</div>'
       );
     }
 
@@ -1493,7 +1508,7 @@
       if (ctOcupado) return;
       ctOcupado = true;
       ctBtn.textContent = "Contando...";
-      ctBtn.style.background = "#555";
+      ctBtn.classList.add("busy");
       ctPesquisarHojeEContar(grid, ctExibir, pularDisparo);
     }
 
