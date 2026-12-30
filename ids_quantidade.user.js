@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IDS - Quantidade automática ao bipar
 // @namespace    ids-bariri-quantidade
-// @version      2.9.4
+// @version      2.9.5
 // @description  Preenche a quantidade ao bipar o código de barras no IDS Saúde (caixa e avulso) + calculadora na transferência + telefone no comprovante + contador de atendimentos. Tabelas lidas do tabelas.json no GitHub.
 // @match        https://bariri-saude.ids.inf.br/*
 // @grant        none
@@ -152,7 +152,7 @@
   const QTD_AVULSO = 1;             // quantidade por bipada de etiqueta avulsa que não esteja na AVULSO
   const ehEtiquetaAvulsa = (codigo) => /^(0|999)\d+$/.test(codigo);
 
-  console.log("[IDS-qtd] script carregado v1.9.19 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
+  console.log("[IDS-qtd] script carregado v1.9.20 |", (window === window.top ? "JANELA PRINCIPAL" : "IFRAME"), location.pathname,
               "| tabelas:", tabelasOrigem, "| caixa:", Object.keys(TABELA).length,
               "| avulsos especiais:", Object.keys(AVULSO).length);
 
@@ -1482,6 +1482,7 @@
     }
 
     let ctOcupado = false;
+    let ctSilencioso = false;   // true = contagem automática (lupa): não mostra caixa de erro
 
     // exibe o resultado na caixinha e devolve o botão ao normal
     function ctExibir(err, res) {
@@ -1490,6 +1491,7 @@
       ctBtn.classList.remove("busy");
       if (err) {
         console.warn("[IDS-cont] erro ao contar:", err && err.message ? err.message : err);
+        if (ctSilencioso) return;   // auto (lupa): não incomoda com caixa de erro
         ctMostrarCaixa('<span style="color:#c0392b">Não consegui ler a lista.</span><br>' +
           '<span style="font-size:12px;color:#777">Tente de novo. (detalhe no console: F12)</span>');
         return;
@@ -1508,10 +1510,29 @@
     // inicia a contagem. pularDisparo = true quando a pesquisa já foi disparada (clique na lupa).
     function ctIniciarContagem(grid, pularDisparo) {
       if (ctOcupado) return;
+      ctSilencioso = !!pularDisparo;   // auto = não mostra erro
       ctOcupado = true;
       ctBtn.textContent = "Contando...";
       ctBtn.classList.add("busy");
       ctPesquisarHojeEContar(grid, ctExibir, pularDisparo);
+    }
+
+    // a sub-aba "Pesquisa" (e não "Manutenção") está ativa? (o auto-contar só vale aqui)
+    function ctSubAbaPesquisaAtiva() {
+      try {
+        if (!(window.Ext && Ext.ComponentQuery)) return false;
+        const tps = Ext.ComponentQuery.query("tabpanel");
+        for (const tp of tps) {
+          const tabs = (tp.items && tp.items.items) ? tp.items.items : [];
+          const temPesq = tabs.some(t => /^\s*Pesquisa\s*$/i.test(t.title || ""));
+          const temManut = tabs.some(t => /^\s*Manuten..o\s*$/i.test(t.title || ""));
+          if (temPesq && temManut) {   // é o tabpanel Pesquisa/Manutenção das Saídas
+            const ativa = tp.getActiveTab ? tp.getActiveTab() : null;
+            return !!(ativa && /^\s*Pesquisa\s*$/i.test(ativa.title || ""));
+          }
+        }
+      } catch (e) {}
+      return false;
     }
 
     // há um item aberto na tela (janela com o campo "Quantidade:", onde fica o "Gravar e Incluir")?
@@ -1557,6 +1578,7 @@
         if (ctOcupado) return;
         if (ctItemAberto()) return;                    // nunca age com um item aberto
         if (ctTelaSaidasAtiva() !== true) return;
+        if (!ctSubAbaPesquisaAtiva()) return;          // só na sub-aba Pesquisa (não na Manutenção/buscas de campo)
         const grid = ctAcharGrid();
         if (!grid) return;
         const btnEl = e.target.closest ? e.target.closest(".x-btn, button, a") : null;
